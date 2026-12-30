@@ -107,3 +107,26 @@ def test_unpublished_cache_is_private_and_cleaned_after_crash(tmp_path):
     other.write_bytes(FRAME)
     lv.clean_stale(tmp_path)
     assert not dead.exists() and other.exists()
+
+
+def test_encoder_uses_sdk_minimal_environment(tmp_path, monkeypatch):
+    from hermes_gadget_plugin import audio, long_voice as lv
+    from hermes_gadget_plugin.receipts import Claim
+
+    monkeypatch.setenv("HG_TEST_PRIVATE", "synthetic")
+
+    def encode(*args, **options):
+        assert options.get("env") == audio.ffmpeg_env()
+        assert "HG_TEST_PRIVATE" not in options["env"]
+        raise OSError("encoder unavailable")
+
+    monkeypatch.setattr(lv.subprocess, "run", encode)
+    pcm = lv.Recording(tmp_path)
+    try:
+        pcm.append(FRAME)
+        claim = Claim("a"*32, "b"*32, "pcm16", len(pcm), pcm.digest, 1)
+        with pytest.raises(OSError):
+            pcm.publish(tmp_path, tmp_path, claim, 1024)
+        assert not list(tmp_path.glob("hg-toggle-*"))
+    finally:
+        pcm.close()

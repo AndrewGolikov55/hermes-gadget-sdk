@@ -130,7 +130,8 @@ class Recording:
                     subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "s16le",
                                     "-ar", "16000", "-ac", "1", "-i", "pipe:0", "-c:a", "libopus",
                                     "-b:a", "24k", "-f", "ogg", "pipe:1"], stdin=self._file,
-                                   stdout=out, stderr=subprocess.DEVNULL, timeout=1800, check=True)
+                                   stdout=out, stderr=subprocess.DEVNULL, env=audio.ffmpeg_env(),
+                                   timeout=1800, check=True)
                 else:
                     header = bytearray(audio.wav_bytes(b"", 16000))
                     struct.pack_into("<I", header, 4, self._size + 36)
