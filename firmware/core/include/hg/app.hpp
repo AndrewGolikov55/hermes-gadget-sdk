@@ -43,6 +43,7 @@ enum class Button : uint8_t { Talk, Cancel, Up, Down };
 // How the talk button behaves.
 enum class TalkMode : uint8_t {
   Hold,  // push-to-talk: speak while held
+  Toggle,
   Tap,   // tap to start, tap again (or pause) to send
 };
 
@@ -180,6 +181,8 @@ class App {
   void submit_text(std::string_view text);
 #if HG_CARD_OUTBOX
   bool outbox_enabled() const;
+  bool voice_dialog() const;
+  void confirm_voice_delete();
   const char* draft_notice(bool command) const {
     return tr(command ? i18n::Msg::ObCommand : i18n::Msg::ObFailed);
   }
@@ -469,12 +472,17 @@ class App {
     Claim item;
     uint64_t watermark = 0;
     uint32_t due = 0, delay = 1000, offset = 0, poll = 0, captured = 0;
-    uint16_t frame = 0;
+    uint32_t frame = 0;
+    bool extended=false, limit=false, deleting=false;
+    uint32_t shown=0;
     uint8_t stream = 0;
     bool enabled = false, recording = false, live = false, failed = false, retry = false;
     bool delayed_ack = false, offer = false, confirm = false;
   };
   std::unique_ptr<Delivery> box_;
+  bool toggling() const { return talk_mode_==TalkMode::Toggle && box_ && !interpret_; }
+  bool voice_input(Button button, bool pressed);
+  void voice_model(UiModel&);
   void init_outbox();
   void welcome_outbox(const json::Value&);
   void reset_delivery();
@@ -974,7 +982,7 @@ class App {
   bool build_mic_frame(const uint8_t* pcm, size_t bytes);
   std::vector<int16_t> encode_buf_;
   size_t frame_ready_ = 0;  // recording bytes in frame_buf_, encoded and refused by the link: sent as it is next time
-  uint16_t mic_seq_ = 0;
+  uint32_t mic_seq_ = 0;
   std::string request_id_;
   std::string active_turn_;
   bool turn_done_ = false;

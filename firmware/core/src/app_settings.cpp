@@ -156,6 +156,9 @@ void App::settings_input(Button button, bool pressed) {
       }
       break;
     case Menu::TalkMode:
+#if HG_CARD_OUTBOX
+      if (box_ && talk_mode_==TalkMode::Tap) { console("set talk_mode toggle"); break; }
+#endif
       if (hal_.mic) console(talk_mode_ == TalkMode::Hold ? "set talk_mode tap" : "set talk_mode hold");
       break;
     case Menu::TouchTalk:
@@ -383,6 +386,7 @@ SettingRow App::settings_row(Menu item, const std::string& label, const std::str
       break;
     case Menu::TalkMode:
       row.icon = Icon::Talk;
+      if (talk_mode_==TalkMode::Toggle) { row.value="Toggle"; break; }
       row.value = hal_.mic ? tr(talk_mode_ == TalkMode::Hold ? i18n::Msg::TalkHold : i18n::Msg::TalkTap) : "";
       break;
     case Menu::Profile: row.icon = Icon::Person; break;
@@ -544,6 +548,7 @@ void App::settings_item(Menu item, UiModel& m) const {
       break;
     case Menu::TalkMode:
       m.detail = tr(Msg::TalkMode);
+      if (talk_mode_==TalkMode::Toggle) { m.body="G0 starts and sends. No pause detection."; break; }
       m.body = tr(!hal_.mic ? Msg::NoMicDriver : talk_mode_ == TalkMode::Hold ? Msg::TalkModeHold : Msg::TalkModeTap);
       break;
     case Menu::TouchTalk:

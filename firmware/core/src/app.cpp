@@ -240,7 +240,11 @@ void App::load_settings() {
   name_ = setting("name", profile_.default_name);
   server_url_ = setting("server", profile_.default_server_url);
   access_token_ = setting("token", profile_.default_access_token);
-  talk_mode_ = setting("talk_mode", profile_.default_talk_mode) == "tap" ? TalkMode::Tap : TalkMode::Hold;
+  const auto talk=setting("talk_mode", profile_.default_talk_mode);
+  talk_mode_=talk=="tap"?TalkMode::Tap:TalkMode::Hold;
+#if HG_CARD_OUTBOX
+  if (hal_.outbox && talk=="toggle") talk_mode_=TalkMode::Toggle;
+#endif
   int vol = std::atoi(setting("volume", "70").c_str());
   volume_ = static_cast<uint8_t>(std::max(0, std::min(100, vol)));
   if (hal_.speaker) hal_.speaker->set_volume(volume_);
@@ -566,7 +570,14 @@ const char* App::activity() const {
 
 void App::drop_session(std::string_view reason) {
 #if HG_CARD_OUTBOX
-  if (box_) reset_delivery();
+  if (box_) {
+    if (toggling() && mode_==Mode::Listening && !box_->recording) {
+      box_->limit=box_->deleting=false;
+      rec_on_=false;
+      set_hint_flash("Recording lost");
+    }
+    reset_delivery();
+  }
 #endif
   last_close_ = std::string(reason);
   // Every end of a session, whoever noticed it: the transport, a timeout or the network.
@@ -713,7 +724,7 @@ void App::send_hello() {
   if (profile_.has_cancel_button) inputs.push("cancel");
   if (profile_.has_scroll_buttons) inputs.push("up").push("down");
   caps.set("inputs", inputs);
-  caps.set("talk_mode", talk_mode_ == TalkMode::Tap ? "tap" : "hold");
+  caps.set("talk_mode", talk_mode_==TalkMode::Toggle?"toggle":talk_mode_ == TalkMode::Tap ? "tap" : "hold");
   if (ui_ && can_open_dashboard()) {
     json::Value dash = json::Value::object();
     dash.set("v", can_page_widgets() ? kDashboardVersion : 1).set("rows", ui_->dash_rows());
@@ -775,7 +786,7 @@ void App::send_hello() {
   if (!access_token_.empty()) hello.set("token", access_token_);
   if (display_sleeping_) hello.set("display_sleeping", true);
 #if HG_CARD_OUTBOX
-  if (box_) hello.set("outbox_v", 1);
+  if (box_) hello.set("outbox_v", 1).set("long_voice",1);
 #endif
   send(hello);
   sensors_dirty_ = false;
@@ -1964,6 +1975,9 @@ void App::h_error(const json::Value& m) {
 
 void App::on_button(Button button, bool pressed, bool touch) {
   if (ui_ && bench_ == Bench::None) ui_->mark_input();
+#if HG_CARD_OUTBOX
+  if (box_ && voice_input(button,pressed)) { update_model(); return; }
+#endif
   if (!wifi_setup_text_.empty()) {
     if (button == Button::Cancel && !pressed) close_wifi_setup();
     return;
@@ -1987,7 +2001,7 @@ void App::on_button(Button button, bool pressed, bool touch) {
   if (talk_key) {
     const bool second = talk_key_armed_ && now() - talk_key_at_ <= kDoublePressMs;
     talk_key_armed_ = false;
-    if (second && double_home_ && !alarm_ && !settings_open() && !grid_keys_live() &&
+    if (second && talk_mode_!=TalkMode::Toggle && double_home_ && !alarm_ && !settings_open() && !grid_keys_live() &&
         !prompt_showing()) {  // the alarm takes the press
       wake_buttons_ |= bit;  // its release does nothing
       go_home();
@@ -2086,7 +2100,7 @@ void App::on_button(Button button, bool pressed, bool touch) {
           break;
         }
         if (grid_keys_live()) break;  // TALK picks a cell on release, as in the menu, and never records here
-        start_listening(talk_mode_ == TalkMode::Tap);
+        start_listening(talk_mode_ == TalkMode::Tap || (talk_mode_==TalkMode::Toggle && !interpret_));
       } else if (mode_ == Mode::Listening && !hands_free_) {
         if (now() - mode_since_ < kMinUtteranceMs) {
           cancel_listening("too short");
@@ -2168,6 +2182,10 @@ void App::on_button(Button button, bool pressed, bool touch) {
 
 void App::start_listening(bool hands_free) {
 #if HG_CARD_OUTBOX
+  if (voice_dialog()) return;
+  if (toggling() && box_->enabled && !outbox_enabled()) {
+    set_hint_flash("Queue unavailable"); return;
+  }
   if (outbox_enabled() && hal_.display && hal_.display->covers_controls()) {
     auto draft=hal_.display->editor_draft();
     if (draft!=saved_draft() && !save_draft(draft)) return;
@@ -2210,17 +2228,25 @@ void App::start_listening(bool hands_free) {
   if (outbox_enabled() && !interpret_ && profile_.mic_rate == 16000) {
     auto& b=*box_;
     pause_upload();
-    if (!b.files->begin_voice()) {
+    if (!b.files->begin_voice(toggling())) {
       hal_.mic->stop(); storage_error(); mode_=Mode::Idle; return;
     }
     request_id_=b.files->recording_id();
     b.recording=true; b.failed=false; b.captured=0;
     rec_on_=rec_live_=false;
-    b.live=route_ok() && !outbox_count() && send_audio_start();
+    b.live=route_ok() && (!toggling() || b.extended) && !outbox_count() && send_audio_start();
     mic_encoded_=false;
   } else
 #endif
-  rec_live_ = send_audio_start();
+  {
+#if HG_CARD_OUTBOX
+    if (toggling()) { rec_on_=false; box_->captured=0; }
+#endif
+    rec_live_=send_audio_start();
+#if HG_CARD_OUTBOX
+    if (toggling() && !rec_live_) { cancel_listening("network"); set_hint_flash("Recording lost"); return; }
+#endif
+  }
   mode_ = Mode::Listening;
   mode_since_ = now();
   reply_.clear();
@@ -2292,7 +2318,7 @@ void App::finish_listening() {
     mode_=Mode::Idle;
     if (b.failed || hal_.mic->capture_gap() || !b.files->finish()) {
       if (b.live) send(proto::message("audio.cancel"));
-      b.files->cancel();
+      if (toggling()) b.files->interrupt(); else b.files->cancel();
       storage_error();
       return;
     }
@@ -2322,6 +2348,11 @@ void App::finish_listening() {
     return;
   }
   send_mic_frame();  // the last part frame, before audio.end
+#if HG_CARD_OUTBOX
+  if (toggling() && (mic_unsent_ || hal_.mic->capture_gap())) {
+    cancel_listening("gap"); set_hint_flash("Recording lost"); return;
+  }
+#endif
   json::Value end = proto::message("audio.end");
   end.set("id", request_id_).set("stream", mic_stream_).set("duration_ms", now() - mode_since_);
   if (mic_unsent_)
@@ -2434,7 +2465,10 @@ bool App::send_audio_start() {
       .set("format", mic_encoded_ ? hal_.mic_encoder->format() : "pcm16")
       .set("mode", hands_free_ ? "tap" : "hold");
 #if HG_CARD_OUTBOX
-  if (box_ && box_->recording) start.set("route",box_->route).set("outbox_v",1);
+  if (box_ && box_->recording) {
+    start.set("route",box_->route).set("outbox_v",1);
+    if (toggling()) start.set("long_voice",1);
+  }
 #endif
   // Sent again after a lost connection: how long ago it began. Hermes may ignore it.
   if (rec_resends_) start.set("resent", rec_resends_).set("age_ms", now() - rec_started_at_);
@@ -2571,7 +2605,11 @@ void App::on_mic_samples(const int16_t* samples, size_t count) {
   }
   if (mode_ != Mode::Listening || count == 0 || cancel_revoked_recording()) return;
 #if HG_CARD_OUTBOX
-  if (box_ && box_->recording) {
+  if (toggling()) {
+    if (box_->limit) return;
+    if (!box_->recording) count=std::min<size_t>(count,960000-box_->captured);
+    box_->captured+=count;
+  } else if (box_ && box_->recording) {
     count=std::min<size_t>(count,960000-box_->captured);
     box_->captured+=count;
     if (!count) { finish_listening(); return; }
@@ -2597,6 +2635,17 @@ void App::on_mic_samples(const int16_t* samples, size_t count) {
   }
   // A held recording ends with the button; on a board that drops silent ones, the detector
   // only notes whether anyone spoke. The other boards skip its filter in hold mode.
+#if HG_CARD_OUTBOX
+  if (toggling()) {
+    if (box_->recording && (box_->failed || hal_.mic->capture_gap())) {
+      box_->failed=true;
+      finish_listening();
+    } else if (!box_->recording && box_->captured>=960000) {
+      hal_.mic->stop(); box_->limit=true; update_model();
+    }
+    return;
+  }
+#endif
   if (!hands_free_ && !profile_.drop_silent_recordings) return;
   // Held by the port (see App::hold_end_of_speech): the pause is a decision in
   // progress, not the end of the utterance.
@@ -3057,6 +3106,13 @@ void App::tick() {
       update_model();
     }
   }
+#if HG_CARD_OUTBOX
+  if (mode_==Mode::Listening && toggling()) {
+    if (!box_->recording && !box_->limit && elapsed(t,mode_since_)>=kMaxUtteranceMs) {
+      hal_.mic->stop(); box_->limit=true; update_model();
+    }
+  } else
+#endif
   if (mode_ == Mode::Listening && elapsed(t, mode_since_) > kMaxUtteranceMs) {
     if (hands_free_) finish_listening();
     else end_held_recording();
@@ -3594,6 +3650,9 @@ void App::update_model() {
     if (pending) m.hint = "Queue " + std::to_string(pending) + " | " + m.hint;
   }
 #endif
+#if HG_CARD_OUTBOX
+  if (box_) voice_model(m);
+#endif
   // The press guard counts from when the choice comes to the front (choice_armed).
   const bool covered=hal_.display && hal_.display->covers_controls();
   if (m.screen==Screen::Prompt) {
@@ -3874,6 +3933,16 @@ std::string App::console(std::string_view raw, bool usb, uint32_t phone_generati
       return "@value " + out.dump();
     }
     std::string value = ks == std::string::npos ? std::string() : trim(std::string_view(rest).substr(ks + 1));
+    if (key=="talk_mode") {
+      if (mode_==Mode::Listening) return "@error recording";
+      if (value=="toggle") {
+#if HG_CARD_OUTBOX
+        if (!box_) return "@error unsupported";
+#else
+        return "@error unsupported";
+#endif
+      }
+    }
     if (key == "screen_timeout" && !value.empty() &&
         (value.size() > 4 || value.find_first_not_of("0123456789") != std::string::npos || std::atoi(value.c_str()) > 3600))
       return "@error screen_timeout must be 0..3600 seconds";

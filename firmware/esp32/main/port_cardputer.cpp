@@ -127,6 +127,7 @@ void CardputerKeyboard::poll(hg::App& app, hg::CardputerCompose& display) {
 #endif
   const auto can_type = [&] {
 #if CONFIG_HG_BOARD_CARDPUTER_V11
+    if (app.voice_dialog()) return false;
     if (sd || protected_) {
       using S = hg::Screen;
       switch (app.screen()) {
@@ -165,6 +166,13 @@ void CardputerKeyboard::poll(hg::App& app, hg::CardputerCompose& display) {
     if (key.kind == K::None) return;
     if (app.wake_display()) return;
     const auto pulse = [&](hg::Button b) { app.on_button(b, true); app.on_button(b, false); };
+#if CONFIG_HG_BOARD_CARDPUTER_V11
+    if (app.voice_dialog()) {
+      if (key.kind==K::Enter) app.confirm_voice_delete();
+      if (key.kind==K::Cancel) pulse(hg::Button::Cancel);
+      return;
+    }
+#endif
     switch (key.kind) {
       case K::ToggleLayout: if (can_type()) display.toggle_layout(); break;
       case K::Character:

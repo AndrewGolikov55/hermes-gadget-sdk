@@ -1,6 +1,7 @@
 #include "hg/app.hpp"
 #if HG_CARD_OUTBOX
 #include "hg/protocol.hpp"
+#include <cstdio>
 #include <new>
 #include <cstring>
 #include <cstdlib>
@@ -12,6 +13,7 @@ json::Value envelope(const char* type, const Claim& c) {
   auto msg=proto::message(type);
   msg.set("outbox_v",1).set("id",c.id).set("route",c.route).set("size",c.size)
      .set("kind",c.voice?"pcm16":"text").set("sha256",c.digest);
+  if (c.toggle) msg.set("long_voice",1);
   return msg;
 }
 }
@@ -20,6 +22,84 @@ std::string App::outbox_target() const {
   auto value=server_url_+"\n"+device_id_+"\n"+agent_profile_;
   auto hash=crypto::sha256(reinterpret_cast<const uint8_t*>(value.data()),value.size());
   return crypto::hex(hash.data(),16);
+}
+
+bool App::voice_dialog() const {
+  return box_ && (box_->limit || (box_->files && box_->files->pending()));
+}
+
+void App::confirm_voice_delete() {
+  if (!voice_dialog() || !box_->deleting || !box_->shown) return;
+  auto& b=*box_;
+  b.deleting=false;
+  b.shown=0;
+  if (b.limit) { b.limit=false; cancel_listening("discard"); }
+  else if (!b.files->resolve(false)) storage_error();
+  update_model();
+}
+
+bool App::voice_input(Button button,bool pressed) {
+  auto& b=*box_;
+  if (voice_dialog()) {
+    if (button==Button::Talk) {
+      if (pressed && talk_held_) return true;
+      talk_held_=pressed;
+    }
+    if (!pressed || wake_display() || !b.shown || now()-b.shown<300) return true;
+    if (button==Button::Cancel) { b.deleting=!b.deleting; return true; }
+    if (button!=Button::Talk || b.deleting) return true;
+    if (!b.limit && !b.files->recovered_bytes()) return true;
+    b.shown=0;
+    if (b.limit) { b.limit=false; finish_listening(); }
+    else if (!b.files->resolve(true)) storage_error();
+    else set_hint_flash(tr(i18n::Msg::ObSaved));
+    return true;
+  }
+  if (toggling() && mode_==Mode::Listening) {
+    if (button==Button::Talk) {
+      const bool stop=pressed && !talk_held_;
+      talk_held_=pressed;
+      if (stop) finish_listening();
+    } else if (button==Button::Cancel && pressed) {
+      cancel_listening("cancelled");
+    }
+    return true;
+  }
+  return false;
+}
+
+void App::voice_model(UiModel& m) {
+  auto& b=*box_;
+  const bool dialog=voice_dialog();
+  if (!dialog && !(toggling() && mode_==Mode::Listening)) {
+    if (toggling() && m.screen==Screen::Ready && hint_flash_.empty() && !outbox_count())
+      m.hint=b.enabled?"G0 Toggle":"Online only | 60 s | No backup";
+    return;
+  }
+  uint32_t seconds=dialog && !b.limit ? b.files->recovered_bytes()/32000 : b.captured/16000;
+  char clock[16];
+  std::snprintf(clock,sizeof clock,"%02u:%02u:%02u",unsigned(seconds/3600),
+                unsigned(seconds/60%60),unsigned(seconds%60));
+  m.hero=true;
+  m.progress_permille=-1;
+  m.yes.clear(); m.no.clear(); m.body.clear();
+  if (dialog) {
+    m.screen=Screen::Prompt;
+    m.caption_lines=2;
+    if (!b.limit && b.files->scanning()) {
+      m.headline="Checking recording"; m.detail=clock; m.hint.clear(); return;
+    }
+    if (!b.shown && !display_sleeping_) b.shown=now();
+    m.headline=b.deleting?"Delete recording?":b.limit?"60 s limit":"Recording interrupted";
+    m.detail=std::string(b.limit?"Online only ":"Recovered ")+clock;
+    m.hint=b.deleting?"Enter Delete | Fn+Esc Back":
+        !b.limit && !b.files->recovered_bytes()?"Empty | Fn+Esc Delete":"G0 Send | Fn+Esc Delete";
+  } else {
+    m.screen=Screen::Listening;
+    m.headline=std::string("REC ")+clock;
+    m.detail=b.recording?(b.live?"SD + live":"SD only"):"Online only | 60 s | No backup";
+    m.hint="G0 Send | Fn+Esc Cancel";
+  }
 }
 
 void App::init_outbox() {
@@ -40,6 +120,7 @@ void App::welcome_outbox(const json::Value& msg) {
   auto route=msg["route"].str_or("");
   if (!paired_ || msg["outbox_v"].as_int()!=1 || route.size()!=32 ||
       route.find_first_not_of("0123456789abcdef")!=std::string::npos) return;
+  b.extended=msg["long_voice"].as_int()==1;
   b.offered=route;
   if (b.route.empty()) {
     b.route=route;
@@ -56,7 +137,7 @@ void App::welcome_outbox(const json::Value& msg) {
 }
 
 bool App::enable_outbox(bool enabled) {
-  if (!box_ || box_->recording || !hal_.storage) return false;
+  if (!box_ || box_->recording || voice_dialog() || !hal_.storage) return false;
   auto& b=*box_;
   if (enabled && (b.route.empty() || b.target!=outbox_target() || (online() && b.route!=b.offered)))
     return false;
@@ -92,8 +173,8 @@ bool App::route_ok() const {
 
 void App::reset_delivery() {
   auto& b=*box_;
-  b.live=false; b.offered.clear(); b.retry=false; b.delayed_ack=false;
-  if (b.files) b.files->stop_read();
+  b.extended=false; b.live=false; b.offered.clear(); b.retry=false; b.delayed_ack=false;
+  if (b.files && !b.files->scanning()) b.files->stop_read();
   if (b.stage!=Delivery::Blocked) b.stage=Delivery::Ready;
 }
 
@@ -101,6 +182,7 @@ void App::storage_error() {
   auto& b=*box_;
   b.failed=true; b.live=false; b.reason=tr(i18n::Msg::ObFailed);
   if (!b.recording) {
+    b.shown=0; b.deleting=false;
     b.files.reset(); hal_.outbox->unmount(); b.poll=now()+3000;
     b.stage=Delivery::Ready; b.retry=false; b.delayed_ack=false;
   }
@@ -124,14 +206,14 @@ bool App::editor_matches() const {
 }
 
 bool App::save_draft(std::string_view text) {
-  if (!editor_matches() || box_->recording) return false;
+  if (!editor_matches() || box_->recording || voice_dialog()) return false;
   pause_upload();
   if (box_->files->draft(text)) { bind_editor(); return true; }
   storage_error(); return false;
 }
 std::string App::saved_draft() const { return outbox_enabled()?box_->files->saved_draft():std::string{}; }
 bool App::queue_text(std::string_view text, bool promote) {
-  if (!outbox_enabled() || box_->recording || text.empty() || (promote && !editor_matches())) return false;
+  if (!outbox_enabled() || box_->recording || voice_dialog() || text.empty() || (promote && !editor_matches())) return false;
   auto i=text.find_first_not_of(" \t\r\n");
   if (i==text.npos) return false;
   if (text[i]=='/') {
@@ -222,6 +304,10 @@ void App::pump_outbox(uint32_t t) {
       b.failed=false; b.reason.clear();
     } else if (!b.files->ready()) { storage_error(); return; }
   }
+  if (b.files && b.files->pending()) {
+    if (b.files->scanning() && !b.files->scan_step()) storage_error();
+    return;
+  }
   if (!route_ok() || !outbox_count() || b.stage==Delivery::Blocked) return;
   if (b.delayed_ack) {
     b.delayed_ack=false;
@@ -236,6 +322,11 @@ void App::pump_outbox(uint32_t t) {
   auto& c=b.item;
   if (b.stage!=Delivery::Sending) {
     if (!b.files->head(c)) { storage_error(); return; }
+    if (c.toggle && !b.extended) {
+      set_hint_flash("Update Gadget server");
+      b.stage=Delivery::Pause; b.due=t+3000;
+      return;
+    }
     if ((c.attempted || b.files->sequence()<=b.watermark) && !b.retry) {
       b.stage=Delivery::Waiting; b.due=t+10000;
       if (!send(envelope("outbox.status",c))) defer_delivery(false);
@@ -248,6 +339,7 @@ void App::pump_outbox(uint32_t t) {
     auto msg=proto::message("audio.start");
     msg.set("outbox_v",1).set("id",c.id).set("route",c.route).set("stream",b.stream)
        .set("rate",16000).set("format","pcm16").set("resent",1);
+    if (c.toggle) msg.set("long_voice",1);
     if (!send(msg)) { defer_delivery(true); return; }
     b.stage=Delivery::Sending; b.due=t+10000;
     return;
