@@ -4,7 +4,7 @@
 
 - Restore whole-file spoken replies to Cardputer outbox voice notes when Hermes 1.1.2 sends final text without streaming.
 
-- Cardputer v1.1 keeps the Toggle recording display quiet while connected and shows `SD only` when the connection drops.
+- Cardputer v1.1 firmware `0.7.0-8` hides the storage label during connected Toggle recording and shows `SD only` when the connection drops.
 
 - Cardputer v1.1 firmware `0.7.0-6` adds Toggle recording, recovery of interrupted microSD
   recordings and negotiated disk-backed voice uploads to the Gadget plugin.
