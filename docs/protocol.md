@@ -12,7 +12,7 @@ This is the contract between a device and the gadget plugin running inside the H
 
   | Offset | Size | Field                                 |
   |--------|------|---------------------------------------|
-  | 0      | u8   | channel: `0x01` audio, `0x02` image, `0x03` firmware, `0x04` face |
+  | 0      | u8   | channel: `0x01` audio, `0x02` image, `0x03` firmware, `0x04` face, `0x05` storage (negotiated) |
   | 1      | u8   | stream id (from the matching `*.start` or `ota.offer`) |
   | 2      | u16 LE | sequence number (wraps)             |
   | 4      | ...  | payload                               |
@@ -429,6 +429,55 @@ Translations are shaped like replies. When the device's `charset` does not cover
 | `{"type": "action.result", "id": "x1", "ok": false, "error": "color is required"}` | device → server |
 
 Devices must answer every `action` exactly once. The server times out after about 18 s.
+
+#### Optional storage v1
+
+This extension uses a direct connection to a paired device. A disabled or
+unsupported device omits `hello.caps.storage`. An enabled device offers
+`{v:1, actions:[...], upload:true, download:true, block:4096}` with the actual
+directions and subset of action names. It can also send `pending`, the hex job
+ID of a transfer interrupted on this device. A compatible hub responds with
+`welcome.storage={v:1,block:N}` where N is between 1 and 4096 and does not exceed
+the offer. Neither side executes the extension without negotiation. A change
+of local permissions takes effect immediately and triggers a fresh handshake
+when voice and settings allow.
+
+The device keeps file names out of the legacy actions array. After negotiation
+the plugin expands the names into the strict schemas in [storage.py](../plugin/storage.py).
+File actions use ordinary `action` and `action.result` messages. The names under
+`storage.` are `status`, `list`, `stat`, `read`, `write`, `append`, `mkdir`, `move`,
+`copy`, `delete`, `find` and `checksum`. Paths start with `/` relative to the
+permitted root. Short text operations carry up to 2048 UTF-8 bytes. A page
+contains at most 32 entries. Restart a listing if its cursor expires. An
+accepted long action returns `{accepted:true,job:id}` once. Its terminal
+message is `storage.done`. Never replay an uncertain append or deletion.
+
+One file may be in flight per device. Use a fresh 32-character lowercase hex
+`job` and a unique nonzero u8 `stream` per transfer attempt on this socket.
+Positions and lengths are unsigned decimal strings in bytes. Hashes are
+lowercase SHA-256 hex. The wire exchange is as follows.
+
+1. Hub sends `storage.open` with job, stream, direction, path, overwrite,
+   offset, card, prefix and, for upload, size and sha256. A new transfer
+   starts at "0" with an empty card identity and SHA-256 of the empty prefix.
+   A resume binds the same job, card, size and hash to a fresh stream and
+   revalidates the prefix at the last mutually confirmed position.
+2. Device returns `storage.ready` with job, stream, card, size, sha256 and
+   offset. A matching, previously published upload can instead return the
+   verified terminal result directly.
+3. Channel 5 uses the regular four-byte header and up to N payload bytes.
+   Its little-endian sequence starts at zero per attempt and wraps at 65536.
+   In upload the device acknowledges a synced block with `storage.ack`
+   containing job, stream and the next absolute offset. In download the hub
+   requests each block using that message with the wanted offset, including
+   the first. Only one block is outstanding. Voice may pause this exchange.
+4. Hub sends `storage.finish` with job, stream, size and sha256. Device sends
+   `storage.done` with job, ok and result containing size and sha256 on success.
+   A failure has ok=false and an error code. A zero-byte file skips step 3.
+   `storage.cancel` identifies the job. The device can also cancel locally.
+
+The [plugin guide](../plugin/README.md#files-on-paired-devices) covers
+authorization, transfer controls, server-side file selection and retention.
 
 #### Optional `camera.capture` action
 

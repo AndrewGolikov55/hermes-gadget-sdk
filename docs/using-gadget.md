@@ -375,3 +375,18 @@ It disappears on reconnect while capture continues locally. After G0 the whole f
 the last few seconds were missing. Keep power available for the transfer.
 A confirmed admission removes the local original before transcription or
 execution necessarily succeeds. An unconfirmed delivery remains in the queue.
+
+## microSD on Cardputer v1.1
+
+Open Settings with Fn+Enter and select **microSD**. Press Enter to cycle through
+**Disabled**, **Sandbox** (only `/Hermes`), **Read Only** (whole card) and
+**Full Access** (whole card, including other applications and queued files).
+Each change is saved locally. Full Access allows deletion without prompts
+or a recycle bin. The local voice queue works with remote storage disabled.
+
+A paired agent can upload a document or retrieve a file through the
+[matching plugin](../plugin/README.md#files-on-paired-devices). During transfer,
+the ready screen shows the direction, progress and a short file name. Fn+Esc
+on that screen cancels. In an editor or recording the key keeps its existing
+function. Remain online to start new requests. Accepted transfers can resume
+after reconnection. Avoid removing the card during a write.

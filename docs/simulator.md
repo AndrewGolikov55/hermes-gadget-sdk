@@ -179,3 +179,13 @@ sim.close()
 Use `sim.set_power({"battery_mv": 3750, "charging": False})` for the same complete replacement from Python, or `sim.set_power(None)` to clear it. `sim.power_status` holds the last successfully applied host fixture. Advance normal polling with `sim.run_for(5.2)` before observing the device; setting inputs does not directly change its model.
 
 `tests/test_sim_hub.py` and `tests/test_gateway_e2e.py` are worked examples.
+
+## Removable storage on POSIX
+
+Select **microSD** in Settings or set the test device's `file_mode` string
+to `"1"`, `"2"` or `"3"` before startup for sandbox, read-only or full access.
+The default is disabled. Each simulator owns temporary volumes. Use
+`hgsim_file_media(sim, card, delay_ms, fail_writes)` to eject (0), reinsert
+(1), substitute another card or model slow and failed writes. The temporary
+data and in-memory journal last for that simulator instance. The WebSocket
+tests in `tests/test_storage_sim.py` use the real core and synthetic chat rights.

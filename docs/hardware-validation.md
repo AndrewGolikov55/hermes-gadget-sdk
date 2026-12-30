@@ -897,3 +897,16 @@ the v1.1 ESP-IDF build uses the actual SD bus and authenticated encryption.
    uploads. Verify TTS and count admissions after dropping a receipt and
    restarting the gateway. A transcript held only in memory can be lost during
    restart and require server-side transcription. Record measurements separately.
+
+## Cardputer v1.1 removable storage validation
+
+Host coverage includes a temporary POSIX volume, simulated media changes,
+a WebSocket round trip with a Cyrillic path, reconnect after the first block
+and a journal recovery test. These checks do not establish SD card behavior.
+
+On a spare card, test each local access mode, short and long FAT names, an
+interrupted replacement, Wi-Fi loss and reconnection, then a reboot. Check
+both hashes after transfer, existing queue entries, Toggle recovery, G0
+latency, Fn+Esc and twenty cycles with heap and largest free block recorded.
+Repeat on direct WSS and through the configured proxy. Record the exact board,
+firmware and plugin revisions. Do not claim hardware validation until then.

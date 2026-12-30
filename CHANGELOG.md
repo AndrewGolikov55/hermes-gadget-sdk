@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Cardputer v1.1 firmware `0.7.0-9` and the POSIX simulator support optional
+  removable storage actions and resumable file transfers through the paired
+  Gadget plugin. Choose a mode under **microSD**. Remote access starts disabled
+  in the standard configuration. Includes the v1.1 status and peripheral actions.
+
 - Restore whole-file spoken replies to Cardputer outbox voice notes when Hermes 1.1.2 sends final text without streaming.
 
 - Cardputer v1.1 firmware `0.7.0-8` hides the storage label during connected Toggle recording and shows `SD only` when the connection drops.

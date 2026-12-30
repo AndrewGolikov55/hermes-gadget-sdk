@@ -98,12 +98,6 @@ hermes plugins remove gadget
 
 Delete `<hermes home>/plugin-data/gadget/` to forget paired devices and staged updates.
 
-<div align="center">
-  <br />
-  <sub>Independent community project, not affiliated with or endorsed by Nous Research. MIT license.</sub>
-</div>
-
-
 ## Files on paired devices
 
 Check `gadget_devices` for supported `storage.*` actions and transfer directions.
@@ -130,3 +124,8 @@ Hermes attachment cache on the same filesystem for publication by hard link.
 Terminal results expire after 24 hours. Hermes manages the lifetime of cached files.
 File tools require a bound Hermes chat context and live sender checks. Uploads also
 require the Hermes media delivery policy and a session key.
+
+<div align="center">
+  <br />
+  <sub>Independent community project, not affiliated with or endorsed by Nous Research. MIT license.</sub>
+</div>

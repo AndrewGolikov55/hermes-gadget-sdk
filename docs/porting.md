@@ -270,3 +270,24 @@ hermes gadget update "Desk" my-gadget-0.2.0.bin
 ```
 
 `--board` is the name the device sends in its `hello`; the plugin refuses the image for a device that reports another board. The `Updater` gets the whole file, header included, so `capacity()` must hold the header too. Have it check the magic and the board before it installs the payload, as the ESP32 port checks its own images, and keep the running version until the new one reaches Hermes (`pending_verify()` and `confirm()`).
+
+## Optional removable storage
+
+`Hal::files` points to a `FileWorker`. Keep settings on `Hal::storage`. The worker
+accepts a single request, reports completion through polling and never calls App.
+The shared operations in `files.cpp` use POSIX or ESP-IDF VFS file primitives.
+A port supplies a mount root, media identity, protected recovery journal, space
+reporting and a lock shared with other users of the volume. A filesystem without
+POSIX semantics needs an adaptation of the entry and directory operations.
+
+The v1.1 port shares its SPI3 FAT mount with the voice queue. It needs UTF-8
+long filenames. Keep at most three files open and release the bus between blocks.
+The seven `HG_FILES_*` action and transfer groups under `HG_FILES` can be omitted
+individually. The normal initial mode is Disabled. Preserve that default for
+distributed profiles. On a private device, `HG_FILES_FULL_DEFAULT` opts into
+full access only until the owner has saved a mode.
+
+After interruption, verify the same card, permissions, paths and content
+before restoring a backup. A recovery warning or `storage.status` with
+`recovery_pending` warrants inspection. Unverified partial files can remain
+on the card. FAT power-loss atomicity has not been demonstrated on hardware.
