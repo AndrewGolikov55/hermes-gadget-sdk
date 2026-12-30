@@ -23,6 +23,11 @@ struct OutboxStore {
   virtual bool open_file(const char* name, bool exclusive_create) = 0;
   virtual bool read(void* data, size_t size) = 0;
   virtual bool write(const void* data, size_t size) = 0;
+  virtual bool sync_file() = 0;
+  virtual bool length(uint32_t& bytes) = 0;
+  virtual bool seek(uint32_t offset) = 0;
+  virtual bool resume(const char* name, uint32_t offset) = 0;
+  virtual bool reserve() = 0;
   virtual bool close_file() = 0;  // includes sync on writes
   virtual bool remove_file(const char* name) = 0;
   // AES-256-GCM. Distinct input and output, tag appended to ciphertext.
@@ -36,7 +41,7 @@ struct Route { std::string server, token; };
 struct Claim {
   std::string id, route, digest;
   uint32_t size = 0;
-  bool voice = false, attempted = false;
+  bool voice = false, attempted = false, toggle = false;
 };
 
 class Outbox {
@@ -49,7 +54,13 @@ class Outbox {
   const std::string& draft_id() const { return draft_id_; }
   const std::string& saved_draft() const { return saved_; }
   bool enqueue(std::string_view text, bool promote=true);
-  bool begin_voice();
+  bool begin_voice(bool toggle=false);
+  void interrupt();
+  bool scanning() const { return scanning_; }
+  bool scan_step();
+  bool pending() const { return pending_!=0; }
+  uint32_t recovered_bytes() const { return recovered_; }
+  bool resolve(bool send);
   bool append(const uint8_t* data, size_t n);
   bool finish();
   void cancel();
@@ -78,6 +89,12 @@ class Outbox {
   Route route_;
   crypto::Digest binding_{};
   Header record_{};
+  uint64_t pending_=0;
+  uint32_t recovered_=0, valid_=0, length_=0;
+  bool scanning_=false, scanned_=false;
+  crypto::Sha256 pcm_;
+  bool footer(Claim* claim);
+  bool close_toggle();
   uint64_t watermark_=0;
   uint64_t last_ = 0, first_ = 0, draft_ = 0;
   uint32_t card_ = 0, count_ = 0, index_ = 0, total_ = 0;

@@ -57,6 +57,18 @@ struct TestOutboxStore : hg::OutboxStore {
     file->insert(file->end(), p, p+n);
     return true;
   }
+  int syncs = 0;
+  bool sync_file() override { ++syncs; return mutate(); }
+  bool reserve() override { return card!=0; }
+  bool length(uint32_t& bytes) override {
+    if (!file) return false;
+    bytes=file->size(); return true;
+  }
+  bool seek(uint32_t off) override { pos=off; return file && pos<=file->size(); }
+  bool resume(const char* name,uint32_t off) override {
+    if (!mutate() || !open_file(name,false) || !seek(off)) return false;
+    file->resize(off); writing=true; return true;
+  }
   bool close_file() override {
     bool ok = !file || !writing || mutate();
     file = nullptr;

@@ -90,3 +90,51 @@ TEST("Outbox: replacing a draft at power loss never revives stale text after ret
     CHECK(final_queue.recover(route) && final_queue.saved_draft().empty());
   }
 }
+
+TEST("Toggle: a torn tail after a minute recovers only verified samples and needs consent") {
+  TestOutboxStore sd;
+  Outbox q(sd);
+  uint8_t data[1280]={9};
+  CHECK(q.recover(route) && q.begin_voice(true));
+  auto id=q.recording_id();
+  for (int i=0;i<1502;++i) CHECK(q.append(data,sizeof data));
+  CHECK_EQ(sd.syncs,12);
+  sd.reboot();
+  sd.files.begin()->second.pop_back();
+  for (int boot=0;boot<2;++boot) {
+    Outbox after(sd);
+    CHECK(after.recover(route));
+    CHECK(after.scanning());
+    while (after.scanning()) CHECK(after.scan_step());
+    CHECK_EQ(after.recovered_bytes(),1501u*1280);
+    CHECK(!after.count() && !after.begin_voice(true));
+    if (boot) CHECK(after.resolve(true));
+    sd.reboot();
+  }
+  Outbox sent(sd);
+  Claim c;
+  CHECK(sent.recover(route) && sent.head(c) && c.toggle && c.id==id && c.size==1501u*1280);
+  for (unsigned off=0;off<c.size;off+=1280) CHECK(sent.read(c,off,data,1280));
+  CHECK(sent.mark_attempt(c) && sent.retire(c) && sd.files.empty());
+}
+
+TEST("Toggle: corrupt middle or swapped card cannot be approved or removed") {
+  TestOutboxStore sd;
+  Outbox q(sd);
+  uint8_t data[1280]={3};
+  CHECK(q.recover(route) && q.begin_voice(true) && q.append(data,1280) && q.append(data,1280));
+  q.interrupt();
+  sd.reboot();
+  auto& raw=sd.files.begin()->second;
+  raw[120]^=1;
+  Outbox broken(sd);
+  CHECK(broken.recover(route) && !broken.scan_step() && !broken.resolve(true));
+  raw[120]^=1;
+  sd.reboot();
+  Outbox ok(sd);
+  CHECK(ok.recover(route) && ok.scan_step());
+  ++sd.card;
+  CHECK(!ok.resolve(false) && !sd.files.empty());
+  --sd.card;
+  CHECK(ok.resolve(false) && sd.files.empty());
+}

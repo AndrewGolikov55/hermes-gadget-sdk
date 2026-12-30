@@ -167,6 +167,28 @@ class CardStore final : public hg::OutboxStore {
   bool write(const void* data, size_t n) override {
     return fd_ >= 0 && writing_ && ::write(fd_, data, n) == static_cast<ssize_t>(n);
   }
+  bool sync_file() override { return fd_>=0 && writing_ && fsync(fd_)==0; }
+  bool reserve() override {
+    uint64_t total=0, free=0;
+    return esp_vfs_fat_info(kRoot,&total,&free)==ESP_OK && free>=256*1024;
+  }
+  bool length(uint32_t& bytes) override {
+    struct stat st{};
+    if (fd_<0 || fstat(fd_,&st) || st.st_size<0 || st.st_size>INT32_MAX) return false;
+    bytes=st.st_size;
+    return true;
+  }
+  bool seek(uint32_t off) override { return fd_>=0 && lseek(fd_,off,SEEK_SET)==off; }
+  bool resume(const char* name,uint32_t off) override {
+    Path p;
+    if (!identity() || key_==PSA_KEY_ID_NULL || fd_>=0 || !path(p,name)) return false;
+    fd_=::open(p,O_RDWR);
+    writing_=true;
+    uint32_t size;
+    if (length(size) && size>=off && seek(off) && ftruncate(fd_,off)==0) return true;
+    close_file();
+    return false;
+  }
   bool close_file() override {
     if (fd_ < 0) return true;
     bool ok = !writing_ || fsync(fd_) == 0;
