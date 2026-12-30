@@ -97,3 +97,13 @@ def test_status_during_conversion_waits_for_admission(tmp_path, monkeypatch):
         await hub._h_status_query(s, msg)
         s.send_json.assert_awaited_once()
     asyncio.run(run())
+
+
+def test_unpublished_cache_is_private_and_cleaned_after_crash(tmp_path):
+    from hermes_gadget_plugin import long_voice as lv
+    dead = tmp_path / "hg-toggle-1234567890-abcdef12.wav"
+    dead.write_bytes(FRAME)
+    other = tmp_path / "audio_other.wav"
+    other.write_bytes(FRAME)
+    lv.clean_stale(tmp_path)
+    assert not dead.exists() and other.exists()

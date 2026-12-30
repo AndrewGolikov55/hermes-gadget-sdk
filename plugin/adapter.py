@@ -561,6 +561,11 @@ class GadgetAdapter(BasePlatformAdapter, HubDelegate):
         from plugins.plugin_storage import plugin_data_dir
 
         self._store = DeviceStore(plugin_data_dir(PLATFORM_NAME))
+        if os.getenv("GADGET_OUTBOX") == "1":
+            from gateway.platforms.base import get_audio_cache_dir
+            from .long_voice import clean_stale
+            with contextlib.suppress(OSError):
+                await asyncio.to_thread(clean_stale, get_audio_cache_dir())
         # A gadget left interpreting may be in a stranger's hands: a restart must not forget it.
         self._interpret_store = interpret.Store(plugin_data_dir(PLATFORM_NAME))
         self._interpreting.update(await asyncio.to_thread(self._interpret_store.load))
@@ -1893,6 +1898,7 @@ class GadgetAdapter(BasePlatformAdapter, HubDelegate):
             return await receipts.lookup(session, claim)
         task = asyncio.get_running_loop().create_future()
         self._outbox_active[device] = claim, task
+        target = None
         try:
             prior = await receipts._check(session, claim)
             if prior is not None:
@@ -1927,6 +1933,11 @@ class GadgetAdapter(BasePlatformAdapter, HubDelegate):
             event.message_id = claim.request_id
             return await receipts.admit(self, session, event, claim)
         finally:
+            # Native admission has copied the attachment to its own media
+            # store before returning. This temporary conversion is ours.
+            if target is not None:
+                with contextlib.suppress(OSError):
+                    target.unlink(missing_ok=True)
             self._outbox_active.pop(device, None)
             task.set_result(None)
 

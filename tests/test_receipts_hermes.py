@@ -189,6 +189,8 @@ async def _probe(mode):
             with patch("gateway.platforms.base.get_inbound_media_max_bytes", return_value=limit):
                 for _ in range(2):
                     assert await adapter.deliver(session, extended, pcm) == "accepted"
+            from gateway.platforms.base import get_audio_cache_dir
+            assert not list(Path(get_audio_cache_dir()).glob("hg-toggle-*"))
             stored = rows(event("extended"))
             assert len(stored) == 1
             assert stored[0].payload["native_text_v1"]["media"][0]["size"] <= limit

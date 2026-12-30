@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import struct
 import subprocess
@@ -47,6 +48,22 @@ def _save(directory, claim, attachment):
             os.close(parent)
     finally:
         Path(tmp).unlink(missing_ok=True)
+
+
+def clean_stale(cache):
+    """Remove only Toggle conversion outputs whose process has exited."""
+    for path in Path(cache).glob("hg-toggle-*"):
+        match = re.fullmatch(r"hg-toggle-([1-9][0-9]{0,9})-[a-z0-9_]{8}\.(?:wav|ogg)", path.name)
+        if not match or path.is_symlink():
+            continue
+        try:
+            # Signal 0 is a read-only process existence check on POSIX.
+            if os.name == "posix":
+                os.kill(int(match[1]), 0)
+        except ProcessLookupError:
+            path.unlink(missing_ok=True)
+        except (OSError, OverflowError):
+            continue
 
 
 class Recording:
@@ -104,7 +121,7 @@ class Recording:
         cache.mkdir(mode=0o700, parents=True, exist_ok=True)
         if shutil.disk_usage(cache).free < min(limit, self._size + 44) + (32 << 20):
             raise OSError("low cache space")
-        fd, name = tempfile.mkstemp(prefix="audio_", suffix=".ogg" if compress else ".wav", dir=cache)
+        fd, name = tempfile.mkstemp(prefix=f"hg-toggle-{os.getpid()}-", suffix=".ogg" if compress else ".wav", dir=cache)
         path = Path(name)
         try:
             with os.fdopen(fd, "w+b") as out:

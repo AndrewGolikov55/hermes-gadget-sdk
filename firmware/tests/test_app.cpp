@@ -13207,6 +13207,35 @@ TEST("Toggle: a missing SD warning survives transient hint expiry") {
   CHECK(!r.fake.mic_on);
 }
 
+TEST("Toggle: opt-in 90-minute synthetic capture crosses two sequence wraps") {
+  if (!std::getenv("HG_TOGGLE_STRESS")) return;
+  TestOutboxStore sd;
+  Rig r;
+  r.hal.outbox=&sd;
+  r.bring_online_with(true,toggle_offer);
+  CHECK(r.app.enable_outbox(true));
+  r.app.console("set talk_mode toggle");
+  g0(r);
+  int16_t samples[640]={};
+  for (uint32_t i=0;i<135000;++i) {
+    samples[0]=static_cast<int16_t>(i%251);
+    r.app.on_mic_samples(samples,640);
+    if (r.fake.sent_binary.empty()) { CHECK(false); return; }
+    auto& raw=r.fake.sent_binary.back();
+    hg::proto::BinaryFrame f{};
+    CHECK(hg::proto::parse_binary(raw.data(),raw.size(),f));
+    CHECK(f.seq==(i&65535) && f.payload_len==1280 && f.payload[0]==i%251);
+    r.fake.sent_binary.clear();
+    r.fake.clock+=40;
+    if (i%250==0) r.server(R"({"type":"ping"})");
+    if (i%25==0) r.app.tick();
+  }
+  CHECK(r.fake.mic_on && !r.fake.last("audio.end"));
+  g0(r);
+  auto end=r.fake.last("audio.end");
+  CHECK(end && (*end)["frames"].as_int()==135000 && (*end)["size"].as_int()==172800000);
+  CHECK_EQ(sd.syncs,1080);
+}
 TEST("Cardputer: the pending count shares the ready bar with the keyboard shortcut") {
   TestOutboxStore sd;
   auto profile = Rig::profile("ws://hermes.local:8765/gadget");

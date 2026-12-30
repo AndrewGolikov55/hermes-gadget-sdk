@@ -1133,7 +1133,7 @@ class DeviceSession:
 
     def _shutdown(self) -> None:
         self.closed = True
-        if self._upload and isinstance(self._upload.pcm, long_voice.Recording):
+        if getattr(self, "_upload", None) and isinstance(self._upload.pcm, long_voice.Recording):
             self._upload.pcm.close()
         if getattr(self, "_live_clip", None) is not None:
             self.hub.delegate.on_recording_drop(self)
