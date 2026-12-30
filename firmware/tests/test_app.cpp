@@ -14542,5 +14542,15 @@ TEST("storage: compact hello keeps legacy discovery and all 12 file actions sepa
   CHECK_EQ((*hello)["caps"]["storage"]["actions"].size(),12u);
   if (std::getenv("HG_MEASURE_HELLO"))
     std::printf("storage hello=%zu actions=26\n",hello->dump().size());
+  const auto actions = (*hello)["actions"].dump();
+  const auto storage = (*hello)["caps"]["storage"].dump();
+  r.app.on_transport_closed("lost");
+  reconnect(r);
+  const auto* again = r.fake.last("hello");
+  CHECK_EQ(count_type(r, "hello"), 2u);
+  CHECK(again);
+  if (!again) return;
+  CHECK_EQ((*again)["actions"].dump(), actions);
+  CHECK_EQ((*again)["caps"]["storage"].dump(), storage);
 }
 #endif
