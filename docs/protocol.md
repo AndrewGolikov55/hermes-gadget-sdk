@@ -637,3 +637,27 @@ and add `verdict`. Only `accepted` allows retirement. Only an explicit precommit
 the head for a status recheck or confirmed local deletion. A lost response triggers
 status queries only. Live-turn consumption, including clarify and steer, can look
 identical to a dropped message in Hermes 1.1.2. This deliberately holds the queue.
+
+### Long voice extension
+
+Paired Cardputer v1.1 clients and servers opt in with integer `long_voice: 1`
+in both hello and welcome alongside outbox v1. A client waits for support on
+the original route before uploading Toggle files. Hold and Tap use v1 unchanged.
+Set the extension on audio.start, audio.end, outbox.status and the matching
+outbox.receipt. The kind is pcm16. Only in this extension, sha256 covers raw
+PCM bytes so the device can hash while recording. Size is 2 to 2,000,000,000
+bytes, even. Send at most 1,280 PCM bytes per frame, counting frames in full
+for audio.end and wrapping the binary sequence modulo 65,536.
+
+The plugin spools PCM to private temporary storage. Provide free disk for the
+upload, audio cache and Hermes media. When the WAV would exceed the smaller
+of 128 MiB and the positive gateway media limit, the plugin uses FFmpeg with
+libopus to create a single Ogg attachment. Missing encoders or an oversize
+result block delivery. A persistent mapping under `voice-receipts` next to
+the device store binds the original PCM digest and size to the actual file.
+Keep it across restarts. Status checks require both this evidence and a native
+admission. A pending conversion can defer a status response to the next poll.
+
+Live STT is optional. If it times out or the recording was resent, native
+Hermes file transcription handles the entire attachment. The provider may
+charge for both attempts. No partial transcript is a command.

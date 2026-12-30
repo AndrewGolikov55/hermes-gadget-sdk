@@ -348,3 +348,30 @@ The USB `status` command includes an `outbox` object. Check
 `compatible` for the negotiated route, `offered` for the first card prompt,
 `enabled` for the owner's preference and `ready` for available storage.
 `pending` counts mounted items. Neither message bodies nor IDs are included.
+
+### Toggle on Cardputer v1.1
+
+In **Settings → Talk mode**, cycle through Hold, Tap and Toggle. USB commands
+`set talk_mode toggle` and `get talk_mode` change and inspect the saved setting.
+Press G0 once to start, release it and press again to send. Pauses do not stop
+the microphone. **Fn+Esc** cancels an active recording. Ask everyone present
+before recording. If live transcription is enabled, audio can reach the provider
+as you speak, even if you cancel later.
+
+Enable the **SD outbox** on a paired device before going offline. A recording
+uses about 118 MB per hour on the card. The device syncs every five seconds.
+Power failure can still lose the tail. The file format stops near 2 GB of PCM
+(about 17 hours), or earlier for a full card, a capture gap or an I/O error.
+Keep the same card, pairing and destination. After a restart, wait for the
+recording check. G0 adds the recovered part to the queue. Fn+Esc opens the
+delete question. Enter deletes, Fn+Esc returns. Only checked audio is offered.
+
+Without an enabled outbox, Toggle requires a connection. It stops at 60 seconds
+and asks whether to send or delete. A disconnect can lose the entire recording,
+including while the question is open.
+
+Install the compatible plugin first. A reconnect during capture leaves the
+microphone running locally. After G0 the whole file uploads again, even if only
+the last few seconds were missing. Keep power available for the transfer.
+A confirmed admission removes the local original before transcription or
+execution necessarily succeeds. An unconfirmed delivery remains in the queue.

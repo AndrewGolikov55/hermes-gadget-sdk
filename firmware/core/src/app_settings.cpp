@@ -57,6 +57,9 @@ bool App::menu_offered(Menu item) const {
 }
 
 bool App::open_settings() {
+#if HG_CARD_OUTBOX
+  if (voice_dialog() || (toggling() && mode_==Mode::Listening)) return false;
+#endif
   // The alarm too: a hold that began just before it rang must not cover it and silence it.
   if (face_down_ || prompt_showing() || ota_busy() || ota_ == Ota::Restarting || !wifi_setup_text_.empty() ||
       phone_pairing_ || alarm_)
@@ -744,6 +747,9 @@ void App::settings_item(Menu item, UiModel& m) const {
 }
 
 bool App::start_wifi_setup() {
+#if HG_CARD_OUTBOX
+  if (voice_dialog() || (toggling() && mode_==Mode::Listening)) return false;
+#endif
   if (!on_wifi_setup || prompt_showing() || ota_busy() || ota_ == Ota::Restarting) return false;
   if (mode_ == Mode::Listening) cancel_listening("Wi-Fi setup");
   else if (mode_ != Mode::Idle) cancel_turn();

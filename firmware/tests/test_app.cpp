@@ -12993,6 +12993,145 @@ Value receipt_for(const Value& request, const char* verdict) {
   v.set("type","outbox.receipt").set("verdict",verdict);
   return v;
 }
+namespace {
+constexpr char toggle_offer[]=R"(,"outbox_v":1,"route":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","long_voice":1)";
+void g0(Rig& r) {
+  r.app.on_button(hg::Button::Talk,true);
+  r.app.on_button(hg::Button::Talk,false);
+}
+TEST("Toggle: no silence timer, one stop, new protocol and unbroken frame count") {
+  TestOutboxStore sd;
+  Rig r;
+  r.hal.outbox=&sd;
+  r.bring_online_with(true,toggle_offer);
+  CHECK(r.app.enable_outbox(true));
+  CHECK_EQ(r.app.console("set talk_mode toggle"),"@ok talk_mode");
+  g0(r);
+  int16_t silence[640]={};
+  for (int i=0;i<1510;++i) {
+    if (i%250==0) r.server(R"({"type":"ping"})");
+    r.app.on_mic_samples(silence,640);
+    r.advance(40);
+  }
+  CHECK(r.fake.mic_on && !r.fake.last("audio.end"));
+  g0(r);
+  auto end=r.fake.last("audio.end");
+  CHECK(end && (*end)["long_voice"].as_int()==1 && (*end)["frames"].as_int()==1510);
+  CHECK(!r.fake.mic_on && r.app.outbox_count()==1);
+}
+TEST("Toggle: offline crash needs explicit fresh approval, old plugin cannot drain it") {
+  TestOutboxStore sd;
+  Rig r;
+  r.hal.outbox=&sd;
+  r.bring_online_with(true,offer);
+  CHECK(r.app.enable_outbox(true));
+  r.app.console("set talk_mode toggle");
+  g0(r);
+  int16_t samples[640]={1};
+  for (int i=0;i<30;++i) r.app.on_mic_samples(samples,640);
+  CHECK(!r.fake.last("audio.start"));
+  sd.reboot();
+  Rig boot;
+  boot.fake.kv=r.fake.kv;
+  boot.hal.outbox=&sd;
+  boot.app.begin();
+  boot.app.on_button(hg::Button::Talk,true);
+  boot.advance(1500);
+  CHECK(!boot.fake.mic_on && !boot.app.outbox_count());
+  CHECK_EQ(boot.app.model().headline,"Recording interrupted");
+  boot.app.on_button(hg::Button::Talk,false);
+  g0(boot);
+  CHECK_EQ(boot.app.outbox_count(),1u);
+  sd.reboot();
+  Rig old;
+  old.fake.kv=r.fake.kv;
+  old.hal.outbox=&sd;
+  old.bring_online_with(true,offer);
+  old.advance(1500);
+  CHECK(!old.fake.last("audio.start") && old.app.outbox_count()==1);
+}
+TEST("Toggle: without SD, timeout asks and disconnect loses only the unsent recording") {
+  TestOutboxStore sd;
+  Rig r;
+  r.hal.outbox=&sd;
+  r.bring_online_with(true,toggle_offer);
+  r.app.console("set talk_mode toggle");
+  g0(r);
+  int16_t samples[640]={1};
+  r.app.on_mic_samples(samples,640);
+  for (int i=0;i<6;++i) { r.advance(10000); r.server(R"({"type":"ping"})"); }
+  r.advance(100);
+  CHECK(!r.fake.mic_on && !r.fake.last("audio.end"));
+  CHECK_EQ(r.app.model().headline,"60 s limit");
+  r.app.on_network(false);
+  r.advance(100);
+  CHECK_EQ(r.app.model().hint,"Recording lost");
+}
+}
+
+TEST("Toggle: local delete needs Enter and never answers a server prompt") {
+  TestOutboxStore sd;
+  Rig r;
+  r.hal.outbox=&sd;
+  r.bring_online_with(true,toggle_offer);
+  CHECK(r.app.enable_outbox(true));
+  r.app.console("set talk_mode toggle");
+  g0(r);
+  int16_t pcm[640]={4};
+  r.app.on_mic_samples(pcm,640);
+  sd.reboot();
+  Rig boot;
+  boot.fake.kv=r.fake.kv;
+  boot.hal.outbox=&sd;
+  boot.bring_online_with(true,toggle_offer);
+  boot.server(R"({"type":"prompt","id":"confirm","text":"Question?"})");
+  boot.advance(1000);
+  boot.app.on_button(hg::Button::Cancel,true);
+  boot.app.on_button(hg::Button::Cancel,false);
+  CHECK(!sd.files.empty() && boot.app.voice_dialog());
+  CHECK_EQ(boot.app.model().headline,"Delete recording?");
+  boot.app.confirm_voice_delete();
+  CHECK(!boot.app.voice_dialog() && sd.files.empty() && !boot.fake.last("prompt.answer"));
+}
+
+TEST("Toggle: Tab and an incoming question cannot discard a meeting") {
+  TestOutboxStore sd;
+  Rig r;
+  r.hal.outbox=&sd;
+  r.bring_online_with(true,toggle_offer);
+  CHECK(r.app.enable_outbox(true));
+  r.app.console("set talk_mode toggle");
+  g0(r);
+  int16_t samples[640]={3};
+  r.app.on_mic_samples(samples,640);
+  CHECK(!r.app.open_settings());
+  r.server(R"({"type":"prompt","id":"busy","text":"Question?"})");
+  r.advance(1000);
+  CHECK(r.fake.mic_on && !r.app.settings_open());
+  g0(r);
+  CHECK(!r.fake.mic_on && r.app.outbox_count()==1 && !r.fake.last("prompt.answer"));
+}
+
+TEST("Toggle: second tap is not a double-home gesture and cancellation leaves no temporary file") {
+  TestOutboxStore sd;
+  Rig r;
+  r.hal.outbox=&sd;
+  r.bring_online_with(true,toggle_offer);
+  CHECK(r.app.enable_outbox(true));
+  r.app.console("set talk_mode toggle");
+  g0(r);
+  int16_t samples[640]={2};
+  r.app.on_mic_samples(samples,640);
+  r.advance(70);
+  g0(r);
+  CHECK_EQ(r.app.outbox_count(),1u);
+  g0(r);
+  r.app.on_mic_samples(samples,640);
+  r.app.on_button(hg::Button::Cancel,true);
+  r.app.on_button(hg::Button::Cancel,false);
+  CHECK(!r.fake.mic_on && sd.files.size()==1 && r.app.outbox_count()==1);
+}
+
 TEST("Cardputer: the pending count shares the ready bar with the keyboard shortcut") {
   TestOutboxStore sd;
   auto profile = Rig::profile("ws://hermes.local:8765/gadget");
@@ -13333,105 +13472,4 @@ TEST("Outbox: direct live recording must not say offline") {
   r.app.on_network(false);
   r.advance(300);
   CHECK_EQ(r.app.model().detail,"Offline, still recording");
-}
-
-namespace {
-constexpr char toggle_offer[]=R"(,"outbox_v":1,"route":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","long_voice":1)";
-void g0(Rig& r) {
-  r.app.on_button(hg::Button::Talk,true);
-  r.app.on_button(hg::Button::Talk,false);
-}
-TEST("Toggle: no silence timer, one stop, new protocol and unbroken frame count") {
-  TestOutboxStore sd;
-  Rig r;
-  r.hal.outbox=&sd;
-  r.bring_online_with(true,toggle_offer);
-  CHECK(r.app.enable_outbox(true));
-  CHECK_EQ(r.app.console("set talk_mode toggle"),"@ok talk_mode");
-  g0(r);
-  int16_t silence[640]={};
-  for (int i=0;i<1510;++i) {
-    if (i%250==0) r.server(R"({"type":"ping"})");
-    r.app.on_mic_samples(silence,640);
-    r.advance(40);
-  }
-  CHECK(r.fake.mic_on && !r.fake.last("audio.end"));
-  g0(r);
-  auto end=r.fake.last("audio.end");
-  CHECK(end && (*end)["long_voice"].as_int()==1 && (*end)["frames"].as_int()==1510);
-  CHECK(!r.fake.mic_on && r.app.outbox_count()==1);
-}
-TEST("Toggle: offline crash needs explicit fresh approval, old plugin cannot drain it") {
-  TestOutboxStore sd;
-  Rig r;
-  r.hal.outbox=&sd;
-  r.bring_online_with(true,offer);
-  CHECK(r.app.enable_outbox(true));
-  r.app.console("set talk_mode toggle");
-  g0(r);
-  int16_t samples[640]={1};
-  for (int i=0;i<30;++i) r.app.on_mic_samples(samples,640);
-  CHECK(!r.fake.last("audio.start"));
-  sd.reboot();
-  Rig boot;
-  boot.fake.kv=r.fake.kv;
-  boot.hal.outbox=&sd;
-  boot.app.begin();
-  boot.app.on_button(hg::Button::Talk,true);
-  boot.advance(1500);
-  CHECK(!boot.fake.mic_on && !boot.app.outbox_count());
-  CHECK_EQ(boot.app.model().headline,"Recording interrupted");
-  boot.app.on_button(hg::Button::Talk,false);
-  g0(boot);
-  CHECK_EQ(boot.app.outbox_count(),1u);
-  sd.reboot();
-  Rig old;
-  old.fake.kv=r.fake.kv;
-  old.hal.outbox=&sd;
-  old.bring_online_with(true,offer);
-  old.advance(1500);
-  CHECK(!old.fake.last("audio.start") && old.app.outbox_count()==1);
-}
-TEST("Toggle: without SD, timeout asks and disconnect loses only the unsent recording") {
-  TestOutboxStore sd;
-  Rig r;
-  r.hal.outbox=&sd;
-  r.bring_online_with(true,toggle_offer);
-  r.app.console("set talk_mode toggle");
-  g0(r);
-  int16_t samples[640]={1};
-  r.app.on_mic_samples(samples,640);
-  for (int i=0;i<6;++i) { r.advance(10000); r.server(R"({"type":"ping"})"); }
-  r.advance(100);
-  CHECK(!r.fake.mic_on && !r.fake.last("audio.end"));
-  CHECK_EQ(r.app.model().headline,"60 s limit");
-  r.app.on_network(false);
-  r.advance(100);
-  CHECK_EQ(r.app.model().hint,"Recording lost");
-}
-}
-
-TEST("Toggle: local delete needs Enter and never answers a server prompt") {
-  TestOutboxStore sd;
-  Rig r;
-  r.hal.outbox=&sd;
-  r.bring_online_with(true,toggle_offer);
-  CHECK(r.app.enable_outbox(true));
-  r.app.console("set talk_mode toggle");
-  g0(r);
-  int16_t pcm[640]={4};
-  r.app.on_mic_samples(pcm,640);
-  sd.reboot();
-  Rig boot;
-  boot.fake.kv=r.fake.kv;
-  boot.hal.outbox=&sd;
-  boot.bring_online_with(true,toggle_offer);
-  boot.server(R"({"type":"prompt","id":"confirm","text":"Question?"})");
-  boot.advance(1000);
-  boot.app.on_button(hg::Button::Cancel,true);
-  boot.app.on_button(hg::Button::Cancel,false);
-  CHECK(!sd.files.empty() && boot.app.voice_dialog());
-  CHECK_EQ(boot.app.model().headline,"Delete recording?");
-  boot.app.confirm_voice_delete();
-  CHECK(!boot.app.voice_dialog() && sd.files.empty() && !boot.fake.last("prompt.answer"));
 }

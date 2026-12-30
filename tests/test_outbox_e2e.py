@@ -101,3 +101,29 @@ def test_clarify_then_restart(tmp_path):
     # Real clarify consumer and a process restart with the same admissions store.
     _run(tmp_path, "save")
     _run(tmp_path, "restart")
+
+
+def test_toggle_disconnect_mid_capture(paired):
+    """The agent receives a single complete file after a live stream is interrupted."""
+    sim, gw = paired
+    assert sim.console("set talk_mode toggle") == "@ok talk_mode"
+    sim.mic.inject(b"\x10\x00" * 64000)
+    sim.tap("talk")
+    sim.run_for(.6)
+    first = [m for m in sim.sent if m["type"] == "audio.start"]
+    assert len(first) == 1 and first[0]["long_voice"] == 1
+    sim.set_network(False)
+    sim.run_for(1.1)
+    sim.set_network(True)
+    assert sim.wait_for(lambda: sim.device.screen() == "listening" and sim.status()["phase"] == "online", timeout=12)
+    assert not any(m["type"] == "audio.end" for m in sim.sent)
+    sim.tap("talk")
+    assert sim.wait_for(lambda: sim.last_received("outbox.receipt"), timeout=20)
+    receipt = sim.last_received("outbox.receipt")
+    assert receipt["verdict"] == "accepted" and receipt["id"] == first[0]["id"]
+    assert receipt["size"] > 32000
+    sent = [m for m in sim.sent if m.get("id") == receipt["id"]]
+    assert [m["type"] for m in sent] == ["audio.start", "audio.start", "audio.end"]
+    assert sent[1]["resent"] == 1
+    assert sim.wait_for(lambda: sim.last_received("turn.end"), timeout=35)
+    assert sum(r["path"].endswith("/audio/transcriptions") for r in gw["api"]) == 1

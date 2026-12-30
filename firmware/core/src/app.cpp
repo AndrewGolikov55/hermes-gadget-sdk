@@ -1138,6 +1138,9 @@ std::string App::agent_profile_name() const {
 }
 
 bool App::can_switch_profile() const {
+#if HG_CARD_OUTBOX
+  if (voice_dialog()) return false;
+#endif
   return phase_ == Phase::Online && paired_ && agent_profiles_.size() > 1 && mode_ == Mode::Idle && !prompt_showing() &&
          !ota_busy() && !wifi_setup_open() && profile_pending_.empty();
 }
@@ -1349,6 +1352,12 @@ void App::h_turn_end(const json::Value& m) {
 }
 
 void App::h_interpret(const json::Value& m) {
+#if HG_CARD_OUTBOX
+  if (m["on"].as_bool() && (voice_dialog() || (toggling() && mode_==Mode::Listening))) {
+    send(proto::message("interpret.stop"));
+    return;
+  }
+#endif
   if (!m["on"].as_bool()) {
     interpret_off();
     return;
@@ -3649,8 +3658,6 @@ void App::update_model() {
     }
     if (pending) m.hint = "Queue " + std::to_string(pending) + " | " + m.hint;
   }
-#endif
-#if HG_CARD_OUTBOX
   if (box_) voice_model(m);
 #endif
   // The press guard counts from when the choice comes to the front (choice_armed).
