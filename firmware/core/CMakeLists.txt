@@ -34,6 +34,8 @@ set(HG_CORE_SOURCES
     src/relay.cpp
     src/relay_link.cpp
     src/setup.cpp
+    src/wifi_proxy.cpp
+    src/proxy_tunnel.cpp
     src/tones.cpp
     src/touch.cpp
     src/ui.cpp

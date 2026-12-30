@@ -209,6 +209,9 @@ esp_err_t Wifi::setup_http(httpd_req_t* req) {
       std::lock_guard<std::mutex> lock(self->setup_mutex_);
       result.set("nonce", self->nonce_).set("state", self->setup_state_).set("attempt", self->setup_attempt_);
     }
+#if HG_WIFI_PROXY
+    result.set("proxy", true);
+#endif
     result.set("ssid", hg::WifiNetworks::read_setting(*self->storage_, "wifi_ssid").value_or(CONFIG_HG_DEFAULT_WIFI_SSID));
     result.set("server", hg::WifiNetworks::read_setting(*self->storage_, "server").value_or(CONFIG_HG_DEFAULT_SERVER_URL));
     if (TailnetLink::supported()) {
@@ -223,8 +226,8 @@ esp_err_t Wifi::setup_http(httpd_req_t* req) {
   }
   char type[64];
   if (httpd_req_get_hdr_value_str(req, "Content-Type", type, sizeof(type)) != ESP_OK ||
-      std::strncmp(type, "application/json", 16) != 0 || req->content_len == 0 || req->content_len > 1024)
-    return error_response(req, "400 Bad Request", "Send a JSON setup request up to 1024 bytes");
+      std::strncmp(type, "application/json", 16) != 0 || req->content_len == 0 || req->content_len > hg::kSetupLimit)
+    return error_response(req, "400 Bad Request", "Invalid JSON setup request size");
   std::string body(req->content_len, '\0');
   size_t received = 0;
   const int64_t started = esp_timer_get_time();

@@ -112,6 +112,21 @@ bool Wifi::configure(const std::string& ssid, const std::string& password, const
   return true;
 }
 
+#if CONFIG_HG_BOARD_CARDPUTER_V11
+std::string Wifi::gateway() const {
+  esp_netif_ip_info_t ip{};
+  char addr[16]{};
+  if (link_up_ && station() && esp_netif_get_ip_info(station(), &ip) == ESP_OK && ip.gw.addr)
+    esp_ip4addr_ntoa(&ip.gw, addr, sizeof(addr));
+  return addr;
+}
+
+hg::WifiProxy Wifi::proxy() const {
+  const auto at = networks_.find(ssid_);
+  return at < networks_.size() ? networks_.all()[at].proxy : hg::WifiProxy{};
+}
+#endif
+
 void Wifi::remember_ap() {
   wifi_ap_record_t ap = {};
   if (esp_wifi_sta_get_ap_info(&ap) != ESP_OK) return;
@@ -222,6 +237,12 @@ bool Wifi::connected(hg::App& app) {
     pick_.reset(networks_.size());
   }
   if (!joining_) return true;
+#if HG_WIFI_PROXY
+  if (candidate_.proxy_given && candidate_.proxy.needs_pin()) {
+    const auto addr = gateway();
+    std::memcpy(candidate_.proxy.pin, addr.data(), addr.size());
+  }
+#endif
   const bool saved = app.save_wifi_setup(candidate_);
   candidate_ = {};
   joining_ = false;

@@ -113,3 +113,37 @@ test("another phone's successful retry cannot confirm the first submission", asy
   await expect(page.getByRole("status")).toContainText("Another setup attempt replaced yours");
   await expect(save).toBeDisabled();
 });
+
+test("per-network proxy uses the existing save button and clears secrets", async ({page}) => {
+  let posted;
+  await page.route("http://192.168.4.1/**", route => {
+    if (!route.request().url().endsWith("/api/setup")) return route.fulfill({contentType:"text/html",body:html});
+    if (route.request().method()==="POST") posted=route.request().postDataJSON();
+    return route.fulfill({json:{nonce:"n",ssid:"mobile",server:"wss://example.org/gadget",proxy:true,
+        state:posted?"connected":"ready",attempt:posted?1:0}});
+  });
+  await page.setViewportSize({width:390,height:844});
+  await page.goto("http://192.168.4.1/");
+  await expect(page.getByRole("button")).toHaveCount(1);
+  await expect(page.locator("#proxy")).toBeVisible({timeout:1500});
+  await page.locator("#proxy").selectOption("http");
+  await page.locator("#phost").fill("proxy.test");
+  await page.locator("#pport").fill("10808");
+  await page.locator("#pauth").check();
+  await page.locator("#puser").fill("test");
+  await page.locator("#ppass").fill("fake");
+  await page.locator("#ssid").fill("other");
+  await expect(page.locator("#ppass")).toHaveValue("");
+  await page.locator("#proxy").selectOption("socks5");
+  await page.locator("#pgw").check();
+  await page.locator("#password").fill("testonly");
+  await page.locator("#pport").fill("10808");
+  await page.locator("#pauth").check();
+  await page.locator("#puser").fill("user");
+  await page.locator("#ppass").fill("fake");
+  await page.getByRole("button",{name:"Check connection and save"}).click();
+  await expect(page.getByRole("status")).toContainText("Wi-Fi connected");
+  expect(posted.proxy).toEqual({type:"socks5",host:"",port:10808,user:"user",pass:"fake",direct:false});
+  await expect(page.locator("#ppass")).toHaveValue("");
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(390);
+});

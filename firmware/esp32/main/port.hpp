@@ -197,6 +197,8 @@ class NvsStorage final : public hg::Storage {
   SemaphoreHandle_t lock_ = nullptr;  // the Wi-Fi task reads credentials too
 };
 
+class Wifi;
+struct ProxyConnection;
 class WsTransport final : public hg::Transport {
  public:
   void connect(const std::string& url, const std::string& subprotocol) override;
@@ -204,6 +206,10 @@ class WsTransport final : public hg::Transport {
   bool send_binary(const uint8_t* data, size_t len) override;
   void close() override;
   uint32_t generation() const { return gens_.current(); }
+#if CONFIG_HG_BOARD_CARDPUTER_V11
+  Wifi* wifi = nullptr;
+  std::string route_status() const;
+#endif
   // True once if the current connection was lost. Backs up the WsClosed event,
   // which the client may post from the app task itself while the queue is full.
   bool take_lost() { return gens_.take_lost(); }
@@ -220,6 +226,10 @@ class WsTransport final : public hg::Transport {
   // task (and with it the screen): send_*() only queue a copy.
   static void tx_task(void* arg);
   bool enqueue(uint8_t opcode, const void* data, size_t len);
+#if CONFIG_HG_BOARD_CARDPUTER_V11
+  ProxyConnection* proxy_ = nullptr;
+  std::string last_route_;
+#endif
   esp_websocket_client_handle_t client_ = nullptr;
   QueueHandle_t tx_ = nullptr;
   hg::ws::Generations gens_;
@@ -1019,6 +1029,10 @@ class Wifi {
   void networks_changed();
   void scan_done();
   // The network the device is on, or empty.
+#if CONFIG_HG_BOARD_CARDPUTER_V11
+  std::string gateway() const;
+  hg::WifiProxy proxy() const;
+#endif
   std::string current() const { return link_up_ ? ssid_ : std::string(); }
   void disconnected();
   bool connected(hg::App& app);  // false while a setup attempt cannot be used

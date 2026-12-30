@@ -706,6 +706,7 @@ void App::settings_item(Menu item, UiModel& m) const {
     case Menu::WifiSetup:
       m.detail = tr(Msg::WifiSetup);
       m.body = tr(Msg::WifiSetupIntro);
+      if (proxy_status) m.body = route_summary() + "\n" + m.body;
       break;
     case Menu::Phone:
       m.detail = tr(Msg::PhoneApp);

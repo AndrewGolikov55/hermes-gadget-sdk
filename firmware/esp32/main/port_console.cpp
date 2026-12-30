@@ -38,6 +38,23 @@ int run(int argc, char** argv) {
     if (i) line.push_back(' ');
     line += quote && i ? hg::quote_arg(argv[i]) : std::string(argv[i]);
   }
+#if CONFIG_HG_BOARD_CARDPUTER_V11
+  // Read the second line outside linenoise. Only the word "proxy" is echoed
+  // and added to REPL history. Always consume the complete line on overflow.
+  if (line == "proxy") {
+    std::printf("@proxy ready\n");
+    std::fflush(stdout);
+    line = "proxy-json ";
+    int c;
+    while ((c = std::getchar()) != EOF && c != '\n' && c != '\r') {
+      if (line.size() < 2070) line.push_back(static_cast<char>(c));
+    }
+    if (c == EOF || line.size() >= 2070) {
+      std::printf("@error invalid proxy input\n");
+      return 0;
+    }
+  }
+#endif
   // The app task answers on its own time. The slot outlives this function
   // if that answer comes after the wait below gave up.
   ConsoleRequest* req = ConsoleRequest::create();
@@ -62,6 +79,12 @@ void begin() {
   static const char* const kCommands[] = {"help",      "status", "diag",   "get",         "set",       "say",       "camera",
                                           "talk",      "release", "cancel", "new-session", "reconnect", "forget-key",
                                           "factory-reset", "settings", "wifi-setup", "wifi", "phone", "perf", "log", "face", "choose"};
+#if CONFIG_HG_BOARD_CARDPUTER_V11
+  esp_console_cmd_t proxy = {};
+  proxy.command = "proxy";
+  proxy.func = &run;
+  esp_console_cmd_register(&proxy);
+#endif
   for (const char* name : kCommands) {
     esp_console_cmd_t cmd = {};
     cmd.command = name;

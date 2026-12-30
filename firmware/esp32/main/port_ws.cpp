@@ -14,6 +14,9 @@
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "link_diag.hpp"
+#if CONFIG_HG_BOARD_CARDPUTER_V11
+#include "port_proxy.hpp"
+#endif
 
 namespace hgp {
 namespace {
@@ -55,6 +58,13 @@ uint32_t generation_of(const esp_websocket_event_data_t* d) {
 
 }  // namespace
 
+#if CONFIG_HG_BOARD_CARDPUTER_V11
+std::string WsTransport::route_status() const {
+  if (!proxy_) return last_route_;
+  return proxy_->status();
+}
+#endif
+
 void WsTransport::connect(const std::string& url, const std::string& subprotocol) {
   close();
   if (!tx_) {
@@ -81,8 +91,30 @@ void WsTransport::connect(const std::string& url, const std::string& subprotocol
   // down on the send task must not be mistaken for the current one.
   cfg.user_context = reinterpret_cast<void*>(static_cast<uintptr_t>(gens_.current()));
   if (url_.rfind("wss://", 0) == 0) cfg.crt_bundle_attach = esp_crt_bundle_attach;
+#if CONFIG_HG_BOARD_CARDPUTER_V11
+  const auto profile = wifi->proxy();
+  last_route_ = "Direct";
+  if (profile.type != hg::WifiProxy::Off) {
+    auto* proxy = new (std::nothrow) ProxyConnection;
+    if (!proxy || !proxy->init(url_,subprotocol_.c_str())) {
+      delete proxy;
+      last_route_ = url_.rfind("wss://",0) ? "Proxy needs WSS" : "Proxy init failed";
+      events::post(EventType::WsClosed, last_route_.data(), last_route_.size(), gens_.current());
+      return;
+    }
+    proxy->profile = profile;
+    proxy->gateway = wifi->gateway();
+    proxy->ssid = wifi->current();
+    proxy_ = proxy;
+    cfg.ext_transport = proxy->ws;
+  }
+#endif
   client_ = esp_websocket_client_init(&cfg);
   if (!client_) {
+#if CONFIG_HG_BOARD_CARDPUTER_V11
+    delete proxy_;
+    proxy_ = nullptr;
+#endif
     events::post(EventType::WsClosed, "client init failed", 18, gens_.current());
     return;
   }
@@ -98,6 +130,14 @@ void WsTransport::close() {
   // The send task closes and destroys the client after whatever it is sending:
   // on a dead link that can take seconds, and the app task must not wait.
   TxItem item{client_, 0, hg::ws::kClose, nullptr, 0};
+#if CONFIG_HG_BOARD_CARDPUTER_V11
+  if (proxy_) {
+    proxy_->cancelled = true;
+    last_route_ = proxy_->status();
+    item.external = proxy_;
+    proxy_ = nullptr;
+  }
+#endif
   client_ = nullptr;
   // The reserved slots keep room for this. If even they are full, the send task
   // is stuck: the client is left behind and stuck() asks for a restart.
@@ -153,6 +193,9 @@ void WsTransport::tx_task(void* arg) {
       self->sending_since_ = began;
       self->sending_gen_ = item.opcode == hg::ws::kClose ? 0 : item.generation;
       const auto outcome = hg::ws::process(item, self->gens_.current(), ops);
+#if CONFIG_HG_BOARD_CARDPUTER_V11
+      delete static_cast<ProxyConnection*>(item.external);
+#endif
       self->sending_gen_ = 0;
       self->watch_.end();
       const uint32_t took = now_ms() - began;

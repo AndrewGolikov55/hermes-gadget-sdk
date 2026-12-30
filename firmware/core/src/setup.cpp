@@ -56,7 +56,7 @@ bool valid_tailnet_key(std::string_view key) {
 
 bool parse_wifi_setup(std::string_view body, std::string_view nonce, WifiCredentials& out, std::string& error) {
   json::Value form;
-  if (body.size() > 1024 || !json::parse(body, form, nullptr, 2) || !form.is_object()) {
+  if (body.size() > kSetupLimit || !json::parse(body, form, nullptr, 2) || !form.is_object()) {
     error = "Invalid setup request"; return false;
   }
   if (nonce.empty() || form["nonce"].as_string() != nonce) {
@@ -82,6 +82,14 @@ bool parse_wifi_setup(std::string_view body, std::string_view nonce, WifiCredent
     error = "Enter a Tailscale auth key (tskey-...), or leave it empty"; return false;
   }
   WifiCredentials valid;
+#if HG_WIFI_PROXY
+  valid.proxy_given = form.has("proxy");
+  if (valid.proxy_given && (!parse_proxy(form["proxy"], valid.proxy) ||
+      (valid.proxy.type != WifiProxy::Off && server.rfind("wss://", 0) != 0) ||
+      (valid.proxy.needs_pin() && password.empty()))) {
+    error = "Check proxy settings, WSS address and Wi-Fi security"; return false;
+  }
+#endif
   std::memcpy(valid.ssid, ssid.data(), ssid.size());
   std::memcpy(valid.password, password.data(), password.size());
   std::memcpy(valid.server, server.data(), server.size());

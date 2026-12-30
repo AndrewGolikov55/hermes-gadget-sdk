@@ -7,6 +7,7 @@
 // the list, it was changed through those keys, and load() puts it first; an
 // erased "wifi_ssid" forgets the first network.
 #pragma once
+#include "hg/wifi_proxy.hpp"
 
 #include <cstddef>
 #include <string>
@@ -22,6 +23,9 @@ struct WifiCredentials;
 struct WifiNetwork {
   std::string ssid, password;
   bool tested = false;  // the device has joined it with this password
+#if HG_WIFI_PROXY
+  WifiProxy proxy{};
+#endif
 };
 
 // Why a network can't be saved, or empty when it can. Same rules as the setup page.
@@ -51,6 +55,9 @@ class WifiNetworks {
   enum class Added { Added, Updated, Unchanged, Full };
   // A new network goes last; a saved one keeps its place and takes the new password.
   Added add(std::string_view ssid, std::string_view password);
+#if HG_WIFI_PROXY
+  bool set_proxy(std::string_view ssid, const WifiProxy& proxy);
+#endif
   bool forget(std::string_view ssid);
   // Moves a saved network first. False when it isn't saved or already first.
   bool move_first(std::string_view ssid);
