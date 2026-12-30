@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import errno
+from contextlib import suppress
 import hashlib
 import json
 import mimetypes
@@ -150,8 +151,9 @@ def authorize(adapter, session, actor):
             from gateway.run import _gateway_runner_ref
             runner = _gateway_runner_ref()
             platform = Platform(actor["platform"])
-            source = (getattr(runner, "_profile_adapters", {}).get(profile, {}).get(platform)
-                      or runner.adapters.get(platform))
+            source = getattr(runner, "_profile_adapters", {}).get(profile, {}).get(platform)
+            if source is None and profile == owner:
+                source = runner.adapters.get(platform)
         if source is None or source._is_sender_authorized(
                 actor["actor_id"], actor["chat_type"], actor["chat_id"],
                 thread_id=actor["thread_id"] or None) is not True:
@@ -164,7 +166,17 @@ def authorize(adapter, session, actor):
         adapter._storage_pairing = PairingStore(profile=owner)
     approvals = adapter._storage_pairing.list_approved("gadget")
     approved = next((r["approved_at"] for r in approvals if r["user_id"] == session.device_id), None)
-    return f'{rec["enrolled_at"]}:{approved}'
+    # Switching the persona is not a pairing grant for another profile.
+    target = None
+    if profile != owner:
+        stores = adapter.__dict__.setdefault("_storage_profile_stores", {})
+        if profile not in stores:
+            stores[profile] = PairingStore(profile=profile)
+        target = next((r.get("approved_at") for r in stores[profile].list_approved("gadget")
+                       if r["user_id"] == session.device_id), None)
+        if target is None:
+            raise ValueError("not_authorized")
+    return f'{rec["enrolled_at"]}:{approved}:{target}'
 
 
 def _attachment(raw):
@@ -278,6 +290,10 @@ class Job:
         return info
 
 
+class DeviceFailure(ValueError):
+    """A terminal storage.done error needs no follow-up cancel."""
+
+
 class Jobs:
     """One in-flight transfer per device. State belongs to this adapter's private directory."""
 
@@ -328,11 +344,18 @@ class Jobs:
         j.updated = time.time()
         j.error = error
         j.result = result or {}
-        self.save(j)
-        self.part(j).unlink(missing_ok=True)
+        # No pending block may survive cancellation, even with a full cache.
         pending = self.live.pop(j.job, None)
         if pending and pending[2] is not asyncio.current_task():
             pending[2].cancel()
+        with suppress(OSError):
+            self.part(j).unlink(missing_ok=True)
+        try:
+            self.save(j)
+        except OSError:
+            # Don't leave a resumable record for a terminal job.
+            with suppress(OSError):
+                (self.root / (j.job + ".json")).unlink(missing_ok=True)
 
     def expire(self):
         for j in list(self.jobs.values()):
@@ -342,9 +365,10 @@ class Jobs:
                 active = self.live.get(j.job)
                 self.end(j, "expired")
                 if active:
-                    active[0].spawn(self.cancel_device(active[0], j))
+                    active[0].spawn(self.cancel_device(active[0], j.job))
             else:
-                (self.root / (j.job + ".json")).unlink(missing_ok=True)
+                with suppress(OSError):
+                    (self.root / (j.job + ".json")).unlink(missing_ok=True)
                 del self.jobs[j.job]
 
     def auth(self, session, actor, job=None):
@@ -365,10 +389,10 @@ class Jobs:
             raise ValueError("not_found")
         return generation
 
-    async def cancel_device(self, session, j):
+    async def cancel_device(self, session, job):
         if session.current() and session.paired:
             try:
-                await session.send_json(dict(type="storage.cancel", job=j.job))
+                await session.send_json(dict(type="storage.cancel", job=job))
             except Exception:
                 pass
 
@@ -394,8 +418,12 @@ class Jobs:
             raise ValueError("not_found")
         self.auth(session, actor, j)
         if op == "cancel" and j.state in ACTIVE:
+            if j.direction not in DIRECTIONS:
+                # Wait for the device's terminal event including partial deletes.
+                await self.cancel_device(session, j.job)
+                return {**j.public(), "cancelling": True}
             self.end(j, "cancelled")
-            await self.cancel_device(session, j)
+            await self.cancel_device(session, j.job)
         return j.public(deliver=direction == "download" and op == "status")
 
     async def action(self, session, actor, name, args):
@@ -471,10 +499,13 @@ class Jobs:
                     self.auth(session, j.actor, j)
                 except ValueError:
                     self.end(j, "not_authorized")
-                    session.spawn(self.cancel_device(session, j))
+                    session.spawn(self.cancel_device(session, j.job))
 
     def ready(self, session):
         self.expire()
+        if not session.paired:
+            self.disconnect(session, revoked=True)
+            return
         for j in self.jobs.values():
             if j.device != session.device_id or j.state != "paused" or j.job in self.live:
                 continue
@@ -486,10 +517,25 @@ class Jobs:
                 self.end(j, str(exc))
                 continue
             self.launch(session, j)
+        # A disconnected card may still hold a journal entry after this gateway
+        # expired or cancelled its job. Only echo a well-formed ID that it supplied.
+        if session.storage and session.paired:
+            pending = session.caps["storage"].get("pending")
+            if isinstance(pending, str) and _JOB.fullmatch(pending):
+                live = self.live.get(pending)
+                if not live or live[0] is not session:
+                    session.spawn(self.cancel_device(session, pending))
 
     def disconnect(self, session, revoked=False):
         for j in list(self.jobs.values()):
-            if j.device != session.device_id or j.state not in ACTIVE:
+            if j.device != session.device_id:
+                continue
+            if revoked:
+                # Also invalidate terminal records for allowlist-based approvals
+                # that have no Hermes pairing timestamp to rotate on reapproval.
+                j.generation = ""
+                self.save(j)
+            if j.state not in ACTIVE:
                 continue
             active = self.live.get(j.job)
             if active and active[0] is not session:
@@ -546,8 +592,10 @@ class Jobs:
             error = "no_space" if getattr(exc, "errno", None) == errno.ENOSPC else "io_error"
             if isinstance(exc, ValueError) and re.fullmatch("[a-z_]{1,48}", str(exc)):
                 error = str(exc)
+            opened = j.state != "preparing"
             self.end(j, error)
-            await self.cancel_device(session, j)
+            if opened and not isinstance(exc, DeviceFailure):
+                await self.cancel_device(session, j.job)
 
     async def transfer(self, session, j, stream, inbox):
         part = self.part(j)
@@ -563,7 +611,7 @@ class Jobs:
             if isinstance(msg, dict) and msg.get("type") == "storage.done":
                 error = _error(msg)
                 if error:
-                    raise ValueError(error)
+                    raise DeviceFailure(error)
                 if kind == "done" or (kind == "ready" and j.card and j.offset == j.size):
                     result = msg.get("result")
                     if (not isinstance(result, dict) or result.get("sha256") != j.sha256

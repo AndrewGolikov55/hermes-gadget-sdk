@@ -274,3 +274,86 @@ def test_action_job(lab):
     assert lab.poll(job, "done")["result"] == dict(size="0", sha256=EMPTY)
     query = dict(action="storage.job", args=dict(job=job, operation="status"))
     assert json.loads(tools.gadget_action(query))["result"]["state"] == "done"
+
+
+def test_expired_while_offline(lab):
+    ws = lab.open_device()
+    job, _, _ = begin(lab, ws, b"x")
+    assert ws.recv(timeout=3)[4:] == b"x"
+    ws.close()
+    wait_until(lambda: not lab.hub.get(lab.device))
+    jobs = lab.hub.storage_jobs
+    assert jobs.jobs[job].state == "paused"
+    jobs.jobs[job].updated -= storage.TTL
+    ws = lab.open_device(dict(CAPS, pending=job))
+    assert recv(ws, "storage.cancel")["job"] == job
+    assert lab.call(job=job)["result"]["error"] == "expired"
+    assert not jobs.part(jobs.jobs[job]).exists()
+    ws.close()
+    wait_until(lambda: not lab.hub.get(lab.device))
+    jobs.jobs[job].updated -= storage.TTL
+    ws = lab.open_device(dict(CAPS, pending=job))
+    assert recv(ws, "storage.cancel")["job"] == job
+    assert lab.call(job=job)["error"] == "not_found"
+
+
+def test_download_bad_hash_never_published(lab):
+    ws = lab.open_device()
+    job, stream, meta = begin(lab, ws, b"safe", "download")
+    assert recv(ws, "storage.ack")["offset"] == "0"
+    ws.send(protocol.binary(5, stream, 0, b"oops"))
+    assert recv(ws, "storage.cancel")["job"] == job
+    assert lab.poll(job, "failed")["error"] == "checksum_mismatch"
+    assert not list(lab.cache.iterdir())
+
+
+def test_resume_checks_original_caller(lab):
+    ws = lab.open_device()
+    job, _, _ = begin(lab, ws, b"x")
+    assert ws.recv(timeout=3)[4:] == b"x"
+    ws.close()
+    wait_until(lambda: not lab.hub.get(lab.device))
+    lab.env.update(ACTOR_ID="two")
+    lab.actor.revoked.add("one")
+    ws = lab.open_device(dict(CAPS, pending=job))
+    assert recv(ws, "storage.cancel")["job"] == job
+    assert lab.poll(job, "failed")["error"] == "not_authorized"
+
+
+def test_cancel_even_if_status_cannot_be_saved(lab, monkeypatch):
+    import errno
+    ws = lab.open_device()
+    job, _, _ = begin(lab, ws, b"abort")
+    assert ws.recv(timeout=3)[4:] == b"abort"
+    jobs = lab.hub.storage_jobs
+
+    def disk_full(_):
+        raise OSError(errno.ENOSPC, "full")
+
+    monkeypatch.setattr(jobs, "save", disk_full)
+    assert lab.call("cancel", job=job)["result"]["error"] == "cancelled"
+    assert recv(ws, "storage.cancel")["job"] == job
+    assert job not in jobs.live
+    assert not jobs.part(jobs.jobs[job]).exists()
+
+
+def test_profile_switch_needs_separate_device_grant(monkeypatch):
+    approvals = []
+    class Store:
+        def __init__(self, profile):
+            self.profile = profile
+
+        def list_approved(self, platform):
+            return approvals if self.profile == "second" else [dict(user_id="dev", approved_at=1)]
+    monkeypatch.setitem(sys.modules, "gateway.pairing", SimpleNamespace(PairingStore=Store))
+    adapter = SimpleNamespace(_owner_profile="default", _face_profile=lambda s: "second",
+                              _verdict=lambda s: True, _is_sender_authorized=lambda *a, **kw: True,
+                              _store=SimpleNamespace(devices=lambda: {"dev": dict(pending=False, enrolled_at=1)}))
+    actor = dict(profile="second", platform="gadget", actor_id="dev", chat_type="dm", chat_id="dev", thread_id="")
+    session = SimpleNamespace(device_id="dev")
+    with pytest.raises(ValueError, match="not_authorized"):
+        storage.authorize(adapter, session, actor)
+    approvals.append(dict(user_id="dev", approved_at=3))
+    first = storage.authorize(adapter, session, actor)
+    approvals[0]["approved_at"] = 4
+    assert storage.authorize(adapter, session, actor) != first

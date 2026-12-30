@@ -46,3 +46,32 @@ def test_card_round_trip(make_sim, lab, size):
         assert action("list", path="/")["entries"][0]["name"] == path[1:]
         action("delete", path=path)
         assert action("list", path="/")["entries"] == []
+
+
+def test_resume_after_dropped_second_block(make_sim, lab, monkeypatch):
+    state = lab.tmp_path / "device"
+    state.mkdir()
+    (state / "nvs.json").write_text('{"file_mode":"3"}')
+    sim = make_sim(lab.url)
+    assert sim.wait_for(lambda: sim.last_received("welcome"), timeout=5)
+    data = b"head" * 1024 + b"tail"
+    lab.source.write_bytes(data)
+    deliver = sim.device.transport_binary
+    dropped = []
+
+    def intercept(packet):
+        if packet[0] == 5 and packet[2] == 1 and not dropped:
+            dropped.append(True)
+            return
+        deliver(packet)
+
+    monkeypatch.setattr(sim.device, "transport_binary", intercept)
+    response = lab.call("start", "upload", path="/resume", source=str(lab.source))
+    job = response["result"]["job"]
+    assert sim.wait_for(lambda: dropped, timeout=5)
+    sim.set_network(False)
+    sim.run_for(.3)
+    sim.set_network(True)
+    assert sim.wait_for(lambda: any(m.get("type") == "storage.done" for m in sim.sent), timeout=10)
+    assert sim.last_received("storage.open")["offset"] == "4096"
+    assert lab.poll(job, "done")["result"]["sha256"] == hashlib.sha256(data).hexdigest()

@@ -1793,7 +1793,11 @@ class DeviceHub:
         if msg.get("ok"):
             fut.set_result(msg.get("result") if isinstance(msg.get("result"), dict) else {"value": msg.get("result")})
         else:
-            fut.set_exception(ActionError(str(msg.get("error") or "action failed")))
+            error = str(msg.get("error") or "action failed")
+            partial = msg.get("result")
+            if isinstance(partial, dict) and str(partial.get("written", "")).isdecimal():
+                error += f" (written={partial['written']})"
+            fut.set_exception(ActionError(error))
 
     async def _h_diag(self, session: DeviceSession, msg: dict) -> None:
         fut = session._pending.get(str(msg.get("id") or ""))
