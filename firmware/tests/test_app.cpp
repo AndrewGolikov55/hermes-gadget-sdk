@@ -8,9 +8,11 @@
 
 #include "bq27220.hpp"
 #include "check.hpp"
+#include "cardputer_compose.hpp"
 #include "hg/app.hpp"
 #include "hg/crypto.hpp"
 #include "hg/font.hpp"
+#include "hg/keyboard_hint.hpp"
 #include "hg/phone_access.hpp"
 #include "hg/protocol.hpp"
 #include "hg/qr.hpp"
@@ -23,6 +25,10 @@ using hg::json::Value;
 namespace {
 
 struct FakeHal : hg::Display, hg::AudioIn, hg::AudioOut, hg::Transport, hg::Storage, hg::System {
+  bool editing=false;
+  bool covers_controls() const override { return editing; }
+  std::string_view editor_draft() const override { return "owner"; }
+  void hide_editor() override { editing=false; }
   // System
   uint32_t clock = 1000;
   uint32_t drift = 0;  // ms the clock moves on at every read, as it does on a device mid-tick
@@ -166,11 +172,11 @@ struct FakeHal : hg::Display, hg::AudioIn, hg::AudioOut, hg::Transport, hg::Stor
   void stop() override { mic_on = false; }
 
   // Speaker
-  bool spk_open = false;
+  bool spk_open = false, spk_refuse = false;
   bool spk_draining = false;  // ended, but the last audio is still playing
   size_t spk_samples = 0;
   size_t spk_writes = 0;
-  bool begin(uint32_t) override { return spk_open = true; }
+  bool begin(uint32_t) override { return spk_open = !spk_refuse; }
   bool spoke_while_dozing = false;  // the speaker was written before the port woke
   void write(const int16_t*, size_t n) override {
     ++spk_writes;
@@ -1139,6 +1145,19 @@ TEST("app: one key for TALK and CANCEL: a withheld press whose recording ended b
   CHECK(!r.fake.mic_on);  // the replayed press would have started a new recording
   CHECK(r.fake.last("cancel") == nullptr);
   CHECK_EQ(r.fake.sent.size(), sent);
+}
+
+TEST("app: a refused speaker start is visible and a subsequent reply can play") {
+  Rig r;
+  r.bring_online(true);
+  r.fake.spk_refuse = true;
+  r.server(R"({"type":"audio.start","stream":3,"rate":16000,"format":"pcm16"})");
+  r.advance(100);
+  CHECK(!r.fake.spk_open);
+  CHECK_EQ(r.app.model().hint, std::string("Speaker unavailable"));
+  r.fake.spk_refuse = false;
+  r.server(R"({"type":"audio.start","stream":4,"rate":16000,"format":"pcm16"})");
+  CHECK(r.fake.spk_open);
 }
 
 TEST("app: reply audio plays through the speaker and barge-in stops it") {
@@ -12917,4 +12936,401 @@ TEST("face_style: toggles between mascot and minimal orb via console, settings a
     reboot.app.on_button(hg::Button::Cancel, false);
   }
   CHECK(found);
+}
+
+
+TEST("Cardputer: settings cycle extra layouts and preserve the UI language, mixed text reaches Hermes") {
+  Rig r;
+  r.fake.make_panel(240, 135);
+  r.fake.make_banded(32);
+  hg::CardputerCompose editor(r.fake);
+  editor.enable_layouts(r.fake);
+  r.hal.display = &editor;
+  r.bring_online(true);
+  const auto lang = r.app.model().lang;
+  auto press = [&](hg::Button b) {
+    r.app.on_button(b, true);
+    r.app.on_button(b, false);
+    r.advance(100);
+  };
+  CHECK(r.app.open_settings());
+  for (int i = 0; i < 40 && r.app.model().detail != "Extra layout"; ++i) press(hg::Button::Down);
+  CHECK_EQ(r.app.model().detail, "Extra layout");
+  hg::Ui ui(editor);
+  auto check_layout = [&](std::string value) {
+    const auto& m = r.app.model();
+    CHECK_EQ(m.settings.at(m.settings_sel).value, value);
+    const char* help = value == "Off" ? "Select a second layout." : "Ctrl+Space to switch.";
+    CHECK_EQ(m.body, value + "\n" + help);
+    // The selected row adds exactly one line of help on the 240 x 135 panel.
+    const int base = ui.settings_row_h(m, m.settings_sel - 1);
+    CHECK(editor.info().compact_text);
+    CHECK_EQ(ui.settings_row_h(m, m.settings_sel), base + hg::Canvas::line_height_ui(hg::UiFont::Mono) + 3);
+  };
+  check_layout("Off");
+  for (const char* label : {"Russian", "Ukrainian", "German", "French", "Spanish", "Italian",
+                            "Portuguese", "Off", "Russian"}) {
+    press(hg::Button::Talk);
+    check_layout(label);
+    CHECK_EQ(r.app.model().lang, lang);
+  }
+  r.app.close_settings();
+  for (char key : std::string("Ghbdtn? ")) editor.append(key);
+  editor.toggle_layout();
+  for (char key : std::string("Hermes!")) editor.append(key);
+  r.app.submit_text(editor.draft());
+  const auto* msg = r.fake.last("text");
+  CHECK(msg != nullptr);
+  if (msg) CHECK_EQ((*msg)["text"].as_string(), "Привет, Hermes!");
+}
+
+#include "test_outbox_store.hpp"
+namespace {
+constexpr char offer[] = R"(,"outbox_v":1,"route":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")";
+Value receipt_for(const Value& request, const char* verdict) {
+  auto v=Value::object();
+  for (auto k : {"id","route","kind","size","sha256","outbox_v"}) v.set(k,request[k]);
+  v.set("type","outbox.receipt").set("verdict",verdict);
+  return v;
+}
+TEST("Cardputer: the pending count shares the ready bar with the keyboard shortcut") {
+  TestOutboxStore sd;
+  auto profile = Rig::profile("ws://hermes.local:8765/gadget");
+  profile.talk_label = "G0";
+  Rig r(profile);
+  r.fake.make_panel(240, 135);
+  hg::CardputerCompose editor(r.fake);
+  editor.enable_layouts(r.fake);
+  editor.next_layout();
+  r.hal.display = &editor;
+  r.hal.outbox = &sd;
+  r.bring_online_with(true, offer);
+  CHECK(r.app.enable_outbox(true));
+  r.advance(3000);
+  CHECK_EQ(r.app.model().hint, "hold G0 to talk");
+  for (int i = 0; i < 10; ++i) CHECK(r.app.queue_text("test"));
+  CHECK_EQ(r.app.model().hint, "Queue 10 | Saved");
+  r.advance(3000);
+  CHECK_EQ(r.app.model().hint, "Queue 10 | Hold G0");
+  std::vector<uint16_t> pixels(240 * 11);
+  hg::Canvas bar(pixels.data(), 240, 11, false);
+  const int width = hg::Canvas::text_ui_width(r.app.model().hint, hg::UiFont::Mono);
+  CHECK(hg::draw_keyboard_hint(bar, 235, 5, editor.keyboard_layout(), width + 10));
+}
+
+TEST("Outbox: five messages advance only on exact receipts before any reply") {
+  TestOutboxStore sd;
+  Rig r;
+  r.hal.outbox=&sd;
+  r.bring_online_with(true,offer);
+  CHECK(!r.app.outbox_enabled());
+  Value diagnostic;
+  CHECK(hg::json::parse(r.app.status_json(),diagnostic));
+  CHECK(diagnostic["outbox"]["compatible"].as_bool());
+  CHECK(diagnostic["outbox"]["offered"].as_bool());
+  CHECK(!diagnostic["outbox"]["enabled"].as_bool());
+  CHECK(r.app.enable_outbox(true));
+  for(int i=0;i<5;i++) CHECK(r.app.queue_text("тест"+std::to_string(i)));
+  for(int i=0;i<5;i++) {
+    r.advance(20);
+    CHECK(r.app.model().hint.rfind("Queue " + std::to_string(5 - i) + " | ", 0) == 0);
+    auto sent=r.fake.last("text");
+    CHECK(sent);
+    if (!sent) return;
+    CHECK_EQ((*sent)["text"].as_string(),"тест"+std::to_string(i));
+    auto ack=receipt_for(*sent,"accepted");
+    auto stale=ack; stale.set("route","wrong");
+    r.server(stale.dump());
+    CHECK_EQ(r.app.outbox_count(),static_cast<uint32_t>(5-i));
+    r.server(ack.dump());
+    r.server(ack.dump());
+  }
+  CHECK_EQ(r.app.outbox_count(),0u);
+  CHECK(r.app.model().hint.find("Queue ") == std::string::npos);
+}
+TEST("Outbox: timeout asks status, ambiguous live delivery holds the next item") {
+  TestOutboxStore sd;
+  Rig r;
+  r.hal.outbox=&sd;
+  r.bring_online_with(true,offer);
+  CHECK(r.app.enable_outbox(true) && r.app.queue_text("one") && r.app.queue_text("two"));
+  r.advance(11200);
+  auto query=r.fake.last("outbox.status");
+  CHECK(query);
+  if (!query) return;
+  CHECK_EQ((*query)["id"].as_string(),(*r.fake.last("text"))["id"].as_string());
+  r.server(receipt_for(*query,"unknown").dump());
+  r.advance(5000);
+  CHECK_EQ(r.app.outbox_count(),2u);
+  CHECK(r.app.outbox_blocked());
+  CHECK_EQ((*r.fake.last("text"))["text"].as_string(),"one");
+  auto saved=r.fake.kv;
+  sd.reboot();
+  Rig older;
+  older.hal.outbox=&sd; older.fake.kv=saved;
+  older.bring_online(true);
+  older.advance(100);
+  CHECK(!older.fake.last("text") && !older.fake.last("outbox.status"));
+  CHECK_EQ(older.app.outbox_count(),2u);
+}
+}
+
+TEST("Cardputer: G0 keeps the entire PCM when the network disappears") {
+  TestOutboxStore sd;
+  Rig r;
+  r.hal.outbox=&sd;
+  r.bring_online_with(true,offer);
+  CHECK(r.app.enable_outbox(true));
+  r.app.on_button(hg::Button::Talk,true);
+  std::vector<int16_t> pcm(640,700);
+  for (int i=0;i<25;++i) {
+    if (i==9) r.app.on_network(false);
+    r.app.on_mic_samples(pcm.data(),pcm.size());
+    r.advance(40);
+  }
+  CHECK(r.fake.mic_on);
+  r.app.on_button(hg::Button::Talk,false);
+  CHECK_EQ(r.app.outbox_count(),1u);
+  CHECK(!r.fake.last("audio.end"));
+  r.app.on_network(true);
+  r.advance(5000);
+  r.app.on_transport_open();
+  r.server(std::string(R"({"type":"welcome","session":"s2","paired":true)") + offer + "}");
+  r.advance(1000);
+  auto end=r.fake.last("audio.end");
+  CHECK(end);
+  if (end) { CHECK_EQ((*end)["size"].as_int(),32000); CHECK_EQ((*end)["frames"].as_int(),25); }
+}
+TEST("Cardputer: SD failure and cancellation cannot commit partial live audio") {
+  for (bool fail : {false,true}) {
+    TestOutboxStore sd;
+    Rig r;
+    r.hal.outbox=&sd;
+    r.bring_online_with(true,offer);
+    CHECK(r.app.enable_outbox(true));
+    r.app.on_button(hg::Button::Talk,true);
+    std::vector<int16_t> pcm(640,700);
+    if (fail) sd.budget=0;
+    r.app.on_mic_samples(pcm.data(),pcm.size());
+    r.advance(700);
+    if (!fail) { r.app.on_button(hg::Button::Cancel,true); r.app.on_button(hg::Button::Cancel,false); }
+    r.app.on_button(hg::Button::Talk,false);
+    CHECK(!r.fake.last("audio.end"));
+    CHECK_EQ(r.app.outbox_count(),0u);
+  }
+}
+TEST("Cardputer: offline typing, command, restored draft and live mic receipt") {
+  TestOutboxStore sd;
+  Rig r;
+  r.hal.outbox=&sd;
+  r.bring_online_with(true,offer);
+  CHECK(r.app.enable_outbox(true));
+  r.app.on_button(hg::Button::Talk,true);
+  std::vector<int16_t> pcm(640,600);
+  for (int i=0;i<15;i++) { r.app.on_mic_samples(pcm.data(),640); r.advance(40); }
+  r.app.on_button(hg::Button::Talk,false);
+  auto end=r.fake.last("audio.end");
+  CHECK(end && (*end)["size"].as_int()==19200);
+  if (end) r.server(receipt_for(*end,"accepted").dump());
+  r.app.on_network(false);
+  CHECK(!r.app.queue_text("/new"));
+  CHECK_EQ(r.app.saved_draft(),"/new");
+  CHECK(r.app.save_draft("абв abc"));
+  CHECK_EQ(r.app.outbox_count(),0u);
+  Rig boot;
+  sd.reboot();
+  boot.hal.outbox=&sd;
+  boot.fake.kv=r.fake.kv;
+  boot.app.begin(); boot.advance(1100);
+  CHECK_EQ(boot.app.saved_draft(),"абв abc");
+  CHECK(boot.app.queue_text("абв abc") && boot.app.outbox_count()==1);
+}
+
+TEST("Outbox: blocked head retains later voice and text until confirmed removal") {
+  TestOutboxStore sd;
+  Rig r;
+  r.hal.outbox=&sd;
+  r.bring_online_with(true,offer);
+  CHECK(r.app.enable_outbox(true) && r.app.queue_text("first"));
+  r.advance(20);
+  auto first=r.fake.last("text");
+  CHECK(first);
+  if (!first) return;
+  r.server(receipt_for(*first,"unknown").dump());
+  r.app.on_button(hg::Button::Talk,true);
+  std::vector<int16_t> pcm(640,600);
+  for (int i=0;i<15;++i) {
+    r.app.on_mic_samples(pcm.data(),640);
+    if (i==7) r.server(R"({"type":"prompt","id":"ask","title":"later"})");
+    r.advance(40);
+  }
+  r.app.on_button(hg::Button::Talk,false);
+  CHECK(!r.fake.last("audio.start"));
+  CHECK(r.app.queue_text("third") && r.app.outbox_count()==3);
+  CHECK(!r.app.discard_head());
+  CHECK(r.app.outbox_count()==3 && r.app.discard_head());
+  r.advance(1000);
+  CHECK(r.app.outbox_count()==2 && r.fake.last("audio.end"));
+}
+
+TEST("Outbox: a covered prompt or choice cannot be approved by G0") {
+  for (bool choice : {false,true}) {
+    TestOutboxStore sd;
+    Rig r;
+    r.hal.outbox=&sd;
+    r.bring_online_with(true,offer);
+    CHECK(r.app.enable_outbox(true));
+    r.fake.editing=true;
+    r.server(choice ? R"({"type":"choice","id":"x","options":["A","B"]})"
+                    : R"({"type":"prompt","id":"x","text":"Continue?"})");
+    auto press=[&] {
+      r.app.on_button(hg::Button::Talk,true);
+      r.app.on_button(hg::Button::Talk,false);
+    };
+    const char* reply=choice?"choice.reply":"prompt.reply";
+    r.advance(1000);
+    press();
+    CHECK(!r.fake.last(reply));
+    r.fake.editing=false;
+    r.advance(100);
+    press();
+    CHECK(!r.fake.last(reply));
+    r.advance(750);
+    press();
+    CHECK(r.fake.last(reply));
+  }
+}
+TEST("Outbox: swapping media cannot transfer a draft or erase the new card") {
+  TestOutboxStore sd;
+  Rig r;
+  r.hal.outbox=&sd;
+  r.bring_online_with(true,offer);
+  CHECK(r.app.enable_outbox(true) && r.app.save_draft("on A"));
+  auto original=sd.files;
+  sd.files.clear();
+  sd.card=2;
+  r.advance(7000);
+  CHECK(!r.app.save_draft("on A edited"));
+  CHECK(!r.app.queue_text("on A edited"));
+  CHECK(sd.files.empty());
+  sd.card=1;
+  sd.files=original;
+  r.advance(7000);
+  CHECK_EQ(r.app.saved_draft(),"on A");
+}
+
+TEST("Outbox: restored Q file only queries, even after head retirement and later deliveries") {
+  TestOutboxStore sd;
+  Rig r;
+  r.hal.outbox=&sd;
+  r.bring_online_with(true,offer);
+  CHECK(r.app.enable_outbox(true) && r.app.queue_text("first"));
+  auto stale=sd.files;
+  for (int i=0;i<3;++i) {
+    if (i) CHECK(r.app.queue_text("later"));
+    r.advance(20);
+    auto sent=r.fake.last("text");
+    CHECK(sent);
+    if (!sent) return;
+    r.server(receipt_for(*sent,"accepted").dump());
+    CHECK(!r.app.outbox_count());
+  }
+  sd.reboot();
+  sd.files=stale;
+  Rig restarted;
+  restarted.fake.kv=r.fake.kv;
+  restarted.hal.outbox=&sd;
+  restarted.bring_online_with(true,offer);
+  restarted.advance(100);
+  CHECK(!restarted.fake.last("text"));
+  CHECK(restarted.fake.last("outbox.status"));
+  CHECK_EQ(restarted.app.outbox_count(),1u);
+}
+TEST("Outbox: G0 flushes and hides pending edits, interpreter hides personal text") {
+  TestOutboxStore sd;
+  Rig r;
+  r.hal.outbox=&sd;
+  r.bring_online_with(true,offer);
+  CHECK(r.app.enable_outbox(true));
+  r.fake.editing=true;
+  r.app.on_button(hg::Button::Talk,true);
+  CHECK(!r.fake.editing && r.fake.mic_on);
+  CHECK_EQ(r.app.saved_draft(),"owner");
+  r.app.on_button(hg::Button::Cancel,true);
+  r.app.on_button(hg::Button::Cancel,false);
+  r.app.on_button(hg::Button::Talk,false);
+  CHECK(!r.fake.mic_on && !r.app.outbox_count());
+  r.fake.editing=true;
+  r.server(R"({"type":"interpret","on":true})");
+  CHECK(!r.fake.editing);
+}
+TEST("Outbox: a returning card waits until legacy mic stops") {
+  TestOutboxStore sd;
+  Rig r;
+  r.hal.outbox=&sd;
+  r.bring_online_with(true,offer);
+  CHECK(r.app.enable_outbox(true));
+  r.app.on_network(false);
+  r.app.on_button(hg::Button::Talk,true);
+  std::vector<int16_t> pcm(640,500);
+  for (int i=0;i<20;++i) { r.app.on_mic_samples(pcm.data(),640); r.advance(40); }
+  r.app.on_button(hg::Button::Talk,false);
+  CHECK_EQ(r.app.outbox_count(),1u);
+  sd.card=0;
+  sd.reboot();
+  Rig boot;
+  boot.fake.kv=r.fake.kv;
+  boot.hal.outbox=&sd;
+  boot.bring_online_with(true,offer);
+  boot.advance(50);
+  boot.app.on_button(hg::Button::Talk,true);
+  CHECK(boot.fake.mic_on && boot.fake.last("audio.start"));
+  sd.card=1;
+  boot.advance(4010);
+  CHECK(boot.fake.mic_on);
+  CHECK(!boot.fake.last("audio.end"));
+  CHECK(!(*boot.fake.last("audio.start"))["resent"].as_int());
+}
+TEST("Outbox: independent text submission cannot consume the editor's draft") {
+  TestOutboxStore sd;
+  Rig r;
+  r.hal.outbox=&sd;
+  r.bring_online_with(true,offer);
+  CHECK(r.app.enable_outbox(true) && r.app.save_draft("editor"));
+  r.app.submit_text("from USB");
+  CHECK_EQ(r.app.saved_draft(),"editor");
+  CHECK_EQ(r.app.outbox_count(),1u);
+}
+
+TEST("Outbox: visible editor cannot replace a different draft restored on the same card") {
+  TestOutboxStore sd;
+  Rig r;
+  r.hal.outbox=&sd;
+  r.bring_online_with(true,offer);
+  CHECK(r.app.enable_outbox(true) && r.app.save_draft("previous"));
+  auto backup=sd.files;
+  r.fake.editing=true;
+  CHECK(r.app.save_draft("current"));
+  sd.card=0;
+  r.advance(4000);
+  sd.files=backup;
+  sd.card=1;
+  r.advance(4000);
+  CHECK(!r.app.queue_text("current edited"));
+  CHECK(!r.app.save_draft(""));
+  CHECK_EQ(r.app.saved_draft(),"previous");
+}
+TEST("Outbox: direct live recording must not say offline") {
+  TestOutboxStore sd;
+  Rig r;
+  r.hal.outbox=&sd;
+  r.bring_online_with(true,offer);
+  CHECK(r.app.enable_outbox(true));
+  r.app.on_button(hg::Button::Talk,true);
+  r.advance(300);
+  CHECK(r.fake.last("audio.start"));
+  CHECK(r.app.model().detail!="Offline, still recording");
+  r.app.on_network(false);
+  r.advance(300);
+  CHECK_EQ(r.app.model().detail,"Offline, still recording");
 }

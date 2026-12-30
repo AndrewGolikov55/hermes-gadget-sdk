@@ -107,3 +107,4 @@
 "rgb565"
 "pcm16"
 "\x0a"
+"{\"type\":\"outbox.receipt\""

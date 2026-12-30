@@ -1845,7 +1845,64 @@ How long a reconnect takes has not been measured on hardware for this firmware.
 - Push-to-talk or tap with energy VAD. There is no wake word; the protocol leaves room for one (`audio.start.mode`).
 - Wi-Fi setup works over USB or a temporary password-protected network. A Bluetooth link for a phone app exists. The AMOLED-2.06 turns it on and carries the [relay](protocol.md#relay-over-bluetooth) there; each other board turns it on after it passes the [Bluetooth checks](hardware-validation.md#bluetooth). There is no phone app in this repository.
 - Firmware updates are authorized with the device key, but images aren't signed: the bootloader runs whatever a trusted Hermes installs. Secure Boot isn't enabled.
-- Keyboard entry is ASCII. Replies use the shared font (ASCII, Latin-1 and the Russian alphabet); the plugin folds other characters to what it draws.
+- Cardputer supports a second keyboard layout. The server may normalize
+  unsupported characters in replies independently of local keyboard input.
+
+## Cardputer keyboard layouts
+
+On the 240 × 135 display, replies use the fixed-width 5 × 7 font. The normal
+reply area fits 38 characters per line and nine lines before scrolling.
+Detail text shares that space. The language badge fits in the 11-pixel
+footer and does not reduce the reply area.
+
+The v1.1 and ADV profiles both start with English only. Press **Tab** and use
+**Fn+;** and **Fn+.** to find **Extra layout** just below **Language**.
+Press **Enter** or **G0** to cycle through Russian, Ukrainian, German, French,
+Spanish, Italian, Portuguese and Off. The selected layout becomes active.
+Press **Tab** to leave settings. This setting does not change the UI language.
+
+**Ctrl+Space** switches between English and the extra layout on Ready and
+while editing. Both choices survive a restart. The amber badge shows the
+active layout. With Off selected the badge and shortcut are hidden.
+**Shift** selects the upper layer. **Backspace** erases one character.
+**Enter** sends the draft, **Fn+Esc** discards it. Drafts hold 256 characters.
+
+These are compact layouts with two layers, without AltGr or an extra ISO key.
+Russian uses the backtick key for ё and slash for a period (Shift for a comma).
+Ukrainian uses backslash for ґ. French uses AZERTY and German uses QWERTZ.
+In Spanish, press the apostrophe key then a vowel for an acute accent.
+In Portuguese, press backslash then a or o for ã or õ. An accent followed by
+a space gives the accent itself. See the [key tables](../firmware/drivers/cardputer_layouts.hpp)
+for each row.
+
+## M5Stack Cardputer v1.1
+
+Experimental local build for K132-V11 with Stamp-S3A, 8 MB flash and no PSRAM.
+Select `cardputer-v11`. The ADV profile expects different audio and keyboard hardware.
+
+| Peripheral | Wiring |
+|---|---|
+| ST7789, 240 × 135 | MOSI 35, SCLK 36, CS 37, DC 34, reset 33, backlight 38 |
+| 74HC138 | Select 8, 9, 11. Active-low inputs 13, 15, 3, 4, 5, 6, 7 |
+| SPM1423 | I2S0 PDM RX clock 43, data 46, right slot, 16 kHz PCM |
+| NS4168 | I2S1 TX BCLK 41, WS 43, data 42 |
+| G0 and battery | Button 0, voltage divider on 10 |
+
+Only one audio controller drives GPIO 43 at a time. The screen uses 32-row
+windows to reserve internal RAM for live audio and secure WebSockets.
+The device keeps its credentials and pairing in NVS. OTA is disabled because
+M5Launcher may keep another application in the second slot.
+
+1. From `firmware/esp32`, run `pio run -e cardputer-v11` with espressif32 8.0.0.
+2. Use only `.pio/build/cardputer-v11/firmware.bin` as the application.
+   Check the board marker and SHA-256, back up flash, and check the actual
+   partition table. Never upload a full image over a multiboot installation.
+3. Confirm the board in diagnostics. Press Tab for settings, Fn+Esc to go back,
+   hold G0 to talk and release to send. Check a second request and interrupt a
+   reply. Test typing, Shift and discarding a draft locally before sending text.
+
+Hardware references are the [K132-V11 specifications](https://docs.m5stack.com/en/core/Cardputer_v1.1)
+and [keyboard matrix mapping](https://github.com/m5stack/M5Cardputer/blob/master/src/utility/Keyboard/KeyboardReader/IOMatrix.cpp).
 
 ## M5Stack Cardputer ADV
 
@@ -1922,7 +1979,7 @@ credentials are entered on the phone page or provisioned over USB.
 | Control | Action |
 |---|---|
 | Hold G0, speak, release | Voice request; tap selects in settings or the profile grid, or answers a prompt |
-| Type, then Enter | Open local editor and send a text message (up to 256 ASCII characters) |
+| Type, then Enter | Open local editor and send a text message (up to 256 characters) |
 | Shift + character | Uppercase or printed symbol |
 | Backspace | Delete the last draft character |
 | Fn + Esc (the backtick key) | Discard draft, cancel recording/reply, or go Back |

@@ -1,5 +1,7 @@
 // Simulator HAL: forwards every driver call to host callbacks.
 #include "hgsim.h"
+#include "test_outbox_store.hpp"
+#include <filesystem>
 
 #include <chrono>
 #include <cstdlib>
@@ -198,6 +200,8 @@ struct hgsim {
   std::unique_ptr<SimUpdater> updater;
   SimPower power;
   hg::Hal hal;
+  std::unique_ptr<TestOutboxStore> test_sd;
+  bool test_opt_in = false;
   std::unique_ptr<hg::App> app;
   std::unique_ptr<hg::TouchGestures> touch;
 
@@ -252,6 +256,15 @@ hgsim* hgsim_create(const hgsim_config* cfg, const hgsim_host* host) {
   profile.motion_sensor = cfg->motion != 0;
   profile.colour_face_alloc = std::malloc;
   profile.recording_alloc = std::malloc;  // like a board with PSRAM: a lost connection keeps the recording
+  // Explicit lab fixture only. Synthetic data stays in memory and never reaches the directory.
+  const char* test_dir = std::getenv("HG_TEST_OUTBOX_DIR");
+  std::error_code error;
+  if (test_dir && *test_dir && std::filesystem::is_directory(test_dir, error)) {
+    sim->test_sd = std::make_unique<TestOutboxStore>();
+    sim->hal.outbox = sim->test_sd.get();
+    profile.recording_alloc = nullptr;
+    sim->test_opt_in = true;
+  }
   sim->app = std::make_unique<hg::App>(sim->hal, profile);
   if (cfg->touch) {
     sim->touch = std::make_unique<hg::TouchGestures>(*sim->app);
@@ -299,6 +312,8 @@ void hgsim_begin(hgsim* sim) {
 void hgsim_tick(hgsim* sim) {
   if (sim->touch) sim->touch->tick(sim->hal.system->now_ms());
   sim->app->tick();
+  if (sim->test_opt_in && sim->app->online() && sim->hal.storage->get("ob_route"))
+    sim->test_opt_in = !sim->app->enable_outbox(true);
 }
 void hgsim_network(hgsim* sim, int up, const char* detail) { sim->app->on_network(up != 0, detail ? detail : ""); }
 void hgsim_transport_open(hgsim* sim) { sim->app->on_transport_open(); }

@@ -17,6 +17,8 @@ enum class UiFont : uint8_t {
   Lg,         // 22 px SemiBold: screen headlines, hero titles, buttons
   DisplaySm,  // 38 px Light: tabular clock, widget & battery numerals (small panels)
   DisplayLg,  // 58 px Light: tabular clock, widget & battery numerals (large panels)
+  Mono,       // 5x7 with 6 px advance
+  Mono2,      // doubled for headings and short translations
 };
 
 namespace ui_font {
@@ -42,6 +44,7 @@ struct Face {
   const uint16_t* ascii_off;  // 95 offsets for 0x20..0x7E, or nullptr (use extra)
   const Extra* extra;
   const uint8_t* data;
+  uint8_t mono_scale = 0;  // nonzero for the built-in bitmap font
 };
 
 extern const Face kFaceSm;

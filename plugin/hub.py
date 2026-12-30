@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import hashlib
 import logging
 import math
 import secrets
@@ -58,6 +59,15 @@ _UNSURE = object()  # face_hash while a face is on its way: the old one, the new
 
 class HubDelegate:
     """Decides what device traffic means. Every method has a no-op default."""
+
+    async def outbox_begin(self, session, upload, msg):
+        pass
+
+    def outbox_feed(self, session, upload):
+        pass
+
+    def outbox_route(self, session):
+        return ""
 
     async def is_paired(self, session: "DeviceSession") -> bool:
         return True
@@ -197,6 +207,7 @@ class _Upload:
     interpret: bool = False  # recorded in interpreter mode: never an utterance to answer
     decoder: opus.Decoder | None = None  # the frames are Opus packets
     undecoded: int = 0
+    route: str = ""
     resent: bool = False  # recorded through a lost connection: it arrives faster than it was spoken
 
 
@@ -394,6 +405,7 @@ class DeviceSession:
         # The device reports this in hello and in state when it changes; firmware that
         # doesn't counts as always lit, so nothing is held back for it.
         self.display_sleeping: bool = hello.get("display_sleeping") is True
+        self.outbox_route = ""
         self.paired = False
         self._pairing_revision = 0
         self.unpaired_reason: str | None = None  # why no pairing code can let it in, as last sent
@@ -1117,6 +1129,8 @@ class DeviceSession:
 
     def _shutdown(self) -> None:
         self.closed = True
+        if getattr(self, "_live_clip", None) is not None:
+            self.hub.delegate.on_recording_drop(self)
         if self._face_task:
             self._face_task.cancel()
         if self._thumb_task:
@@ -1385,6 +1399,7 @@ class DeviceHub:
             # Built after the awaits, so it says what holds now (pairing can change meanwhile).
             welcome = dict(session=session.session_id, paired=session.paired, heartbeat_s=self.heartbeat_s,
                            server="hermes", proto=protocol.VERSION)
+            welcome.update(self.negotiate_outbox(session, hello))
             language = self.delegate.language(session)
             if language:
                 welcome["language"] = language
@@ -1469,7 +1484,51 @@ class DeviceHub:
             return
         await handler(self, session, msg)
 
+    def negotiate_outbox(self, session, hello):
+        if type(hello.get("outbox_v")) is int and hello["outbox_v"] == 1 and session.paired:
+            session.outbox_route = self.delegate.outbox_route(session)
+            if session.outbox_route:
+                return {"route": session.outbox_route, "outbox_v": 1}
+        return {}
+
+    async def _outbox(self, session, msg, payload=None, upload=None):
+        from dataclasses import asdict
+        from . import receipts
+        try:
+            claim = protocol.parse_claim(msg)
+        except ValueError:
+            return
+        verdict = "blocked"
+        if (session.paired and session.current() and claim.route == session.outbox_route
+                and claim.route == self.delegate.outbox_route(session)):
+            try:
+                if payload is None:
+                    verdict = await receipts.lookup(session, claim)
+                elif hashlib.sha256(payload).hexdigest() != claim.sha256:
+                    verdict = "conflict"
+                elif upload is not None or claim.kind == "text":
+                    verdict = await self.delegate.deliver(session, claim, payload, upload=upload)
+            except Exception as exc:
+                log.warning("Outbox admission unavailable (%s)", type(exc).__name__)
+                verdict = "unknown"
+        if upload is not None:
+            clip = getattr(session, "_live_clip", None)
+            if clip is not None and clip.upload is upload:
+                self.delegate.on_recording_drop(session)
+        if session.current():
+            await session.send_json(protocol.message("outbox.receipt", **asdict(claim), outbox_v=1, verdict=verdict))
+
+    async def _h_status_query(self, session, msg):
+        await self._outbox(session, msg)
+
     async def _h_text(self, session: DeviceSession, msg: dict) -> None:
+        if "outbox_v" in msg or "route" in msg:
+            value = msg.get("text")
+            if (isinstance(value, str) and value.strip() and len(value) <= 256 and not msg.get("interpret")
+                    and not value.lstrip().startswith("/") and msg.get("kind") == "text"
+                    and len(value.encode()) == msg.get("size")):
+                session.spawn(self._outbox(session, msg, value.encode()))
+            return
         text = str(msg.get("text") or "").strip()
         if text and msg.get("interpret") is True:  # typed in interpreter mode
             _note(session, state="thinking", heard="", reply="", status="")
@@ -1481,6 +1540,17 @@ class DeviceHub:
             session.spawn(self.delegate.on_text(session, str(msg.get("id") or ""), text[:4000]))
 
     async def _h_audio_start(self, session: DeviceSession, msg: dict) -> None:
+        if session._upload is not None:
+            self.delegate.on_recording_drop(session)
+            session._upload = None
+        route = ""
+        if "outbox_v" in msg or "route" in msg:
+            route = session.outbox_route
+            if (not route or msg.get("route") != route or msg.get("outbox_v") != 1
+                    or route != self.delegate.outbox_route(session) or msg.get("interpret")
+                    or msg.get("format", "pcm16") != "pcm16" or msg.get("rate") != 16000
+                    or not isinstance(msg.get("id"), str) or len(msg["id"]) != 32):
+                return
         # The device stops its speaker to record, whatever becomes of the recording: stop sending
         # it a stream it no longer plays.
         session.end_playback("interrupted")
@@ -1502,7 +1572,7 @@ class DeviceHub:
             return
         session._upload = _Upload(
             id=str(msg.get("id") or ""), stream=int(msg.get("stream") or 0), rate=rate, started=time.monotonic(),
-            decoder=decoder, interpret=msg.get("interpret") is True)
+            decoder=decoder, interpret=msg.get("interpret") is True, route=route)
         _note(session, state="listening", heard="", reply="", status="")
         resent = msg.get("resent")
         if isinstance(resent, int) and resent > 0:
@@ -1510,7 +1580,11 @@ class DeviceHub:
             # Recorded through a lost connection and sent whole now, as fast as the link takes it.
             log.info("device %s: recording %s sent again after a lost connection (%s ms after it began)",
                      session.device_id, session._upload.id, msg.get("age_ms"))
-        self.delegate.on_recording_start(session, rate, not (session._upload.interpret or session._upload.resent))
+        if route:
+            if not session._upload.resent:
+                await self.delegate.outbox_begin(session, session._upload, msg)
+        else:
+            self.delegate.on_recording_start(session, rate, not (session._upload.interpret or session._upload.resent))
 
     def _on_binary(self, session: DeviceSession, data: bytes) -> None:
         frame = protocol.parse_binary(data)
@@ -1533,11 +1607,27 @@ class DeviceHub:
                 up.undecoded += 1
                 return
         up.pcm += payload[:room]
-        self.delegate.on_recording_audio(session, payload[:room])
+        if up.route:
+            if len(payload) > room or not payload or len(payload) % 2:
+                up.truncated = True
+            if not up.resent:
+                self.delegate.outbox_feed(session, up)
+        else:
+            self.delegate.on_recording_audio(session, payload[:room])
 
     async def _h_audio_end(self, session: DeviceSession, msg: dict) -> None:
         up = session._upload
         session._upload = None
+        if (up and up.route) or "outbox_v" in msg or "route" in msg:
+            if (up and up.route and up.route == msg.get("route") and msg.get("outbox_v") == 1
+                    and msg.get("id") == up.id and msg.get("stream") == up.stream
+                    and msg.get("kind") == "pcm16" and msg.get("frames") == up.next_seq
+                    and not up.gaps and not up.truncated and up.pcm and len(up.pcm) == msg.get("size")):
+                wav = audio.wav_bytes(bytes(up.pcm), up.rate)
+                session.spawn(self._outbox(session, msg, wav, up))
+            else:
+                self.delegate.on_recording_drop(session)
+            return
         if up is not None and int(msg.get("stream") or 0) != up.stream:
             up = None  # an end for a stream this session never started still settles the device
         if up is not None and up.gaps:
@@ -1557,7 +1647,9 @@ class DeviceHub:
             upload = None if up.resent else time.monotonic() - up.started
             _timer(session).request("voice", spoke=seconds, upload=upload)
         handler = self.delegate.on_interpret_utterance if up.interpret else self.delegate.on_utterance
-        session.spawn(handler(session, up.id, wav, seconds))
+        clip = getattr(session, "_live_clip", None)
+        options = {"live_clip": clip} if clip and clip.upload is up and not up.interpret else {}
+        session.spawn(handler(session, up.id, wav, seconds, **options))
 
     async def _h_audio_cancel(self, session: DeviceSession, msg: dict) -> None:
         session._upload = None
@@ -1659,6 +1751,7 @@ class DeviceHub:
         "text": _h_text,
         "audio.start": _h_audio_start,
         "audio.end": _h_audio_end,
+        "outbox.status": _h_status_query,
         "audio.cancel": _h_audio_cancel,
         "cancel": _h_cancel,
         "session.new": _h_session_new,

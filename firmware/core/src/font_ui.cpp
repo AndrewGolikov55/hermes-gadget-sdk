@@ -5,7 +5,11 @@
 namespace hg::ui_font {
 
 const Face& face(UiFont f) {
+  static constexpr Face mono{font::kCellHeight, font::kGlyphHeight, 0, nullptr, nullptr, nullptr, 1};
+  static constexpr Face mono2{2 * font::kCellHeight, 2 * font::kGlyphHeight, 0, nullptr, nullptr, nullptr, 2};
   switch (f) {
+    case UiFont::Mono: return mono;
+    case UiFont::Mono2: return mono2;
     case UiFont::Sm: return kFaceSm;
     case UiFont::Md: return kFaceMd;
     case UiFont::Lg: return kFaceLg;
@@ -46,7 +50,8 @@ bool has_all(UiFont f, std::string_view s) {
   const Face& fc = face(f);
   Glyph g;
   for (size_t i = 0; i < s.size();) {
-    if (!find(fc, font::next(s, i), g)) return false;
+    const auto cp = font::next(s, i);
+    if (fc.mono_scale ? !font::drawable(cp) : !find(fc, cp, g)) return false;
   }
   return true;
 }

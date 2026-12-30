@@ -1,4 +1,5 @@
 #include "hg/ui.hpp"
+#include "hg/keyboard_hint.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -511,12 +512,17 @@ Ui::Ui(Display& display)
 
 void Ui::invalidate() { valid_ = false; }
 
-UiFont Ui::small_font() const { return layout_.scale <= 2 ? UiFont::Sm : UiFont::Md; }
+UiFont Ui::small_font() const {
+  if (panel_.compact_text) return UiFont::Mono;
+  return layout_.scale <= 2 ? UiFont::Sm : UiFont::Md;
+}
 UiFont Ui::body_font() const {
+  if (panel_.compact_text) return UiFont::Mono;
   if (layout_.scale >= 3) return UiFont::Lg;
   return (layout_.scale == 2 && info_.height >= 280) ? UiFont::Md : UiFont::Sm;
 }
 UiFont Ui::head_font() const {
+  if (panel_.compact_text) return UiFont::Mono2;
   if (layout_.scale >= 3) return UiFont::Lg;
   return (layout_.scale == 2 && info_.height >= 280) ? UiFont::Lg : UiFont::Md;
 }
@@ -722,7 +728,8 @@ void Ui::draw_frame(const UiModel& m) {
     content.val(m.grid).val(m.face_row).val(m.mascot_row).val(m.settings_row).add(m.face ? m.face->hash : std::string())
         .val(m.thumbs_rev).val(m.thumbs.size()).val(m.item_sel);
   hashes[2] = content.get();
-  hashes[3] = Hash().add(m.hint).get();
+  const auto kb = m.screen == Screen::Ready ? display_.keyboard_layout() : std::string_view{};
+  hashes[3] = Hash().add(m.hint).add(kb.data(), kb.size()).get();
 
   if (m.hero) {
     // Hero mode: top bar, one mascot band, bottom bar.
@@ -1036,11 +1043,16 @@ int Ui::detail_rows(const UiModel& m) const {
   return std::max(0, std::min(detail, max_detail));
 }
 
+static UiFont large_body_font(UiFont bf) {
+  if (bf == UiFont::Mono) return UiFont::Mono2;
+  return bf == UiFont::Sm ? UiFont::Md : UiFont::Lg;
+}
+
 int Ui::body_rows(const UiModel& m) const {
   const int rows = layout_.body_rows - detail_rows(m);
   if (!m.body_scale) return rows;
   const UiFont bf = body_font();
-  const UiFont big = bf == UiFont::Sm ? UiFont::Md : UiFont::Lg;
+  const UiFont big = large_body_font(bf);
   const int body_lh = Canvas::line_height_ui(bf) + (bf == UiFont::Sm ? 1 : 0);
   return std::max(1, rows * body_lh / Canvas::line_height_ui(big));
 }
@@ -1048,7 +1060,7 @@ int Ui::body_rows(const UiModel& m) const {
 int Ui::body_cols(const UiModel& m) const {
   if (!m.body_scale) return layout_.body_cols;
   const UiFont bf = body_font();
-  const UiFont big = bf == UiFont::Sm ? UiFont::Md : UiFont::Lg;
+  const UiFont big = large_body_font(bf);
   return std::max(1, (info_.width - 8 * layout_.scale) / std::max(1, Canvas::text_ui_width("m", big)));
 }
 
@@ -1116,7 +1128,7 @@ void Ui::draw_content(Canvas& c, const UiModel& m) {
   }
   if (m.body.empty() || rows <= 0) return;
 
-  const UiFont draw_f = m.body_scale ? (bf == UiFont::Sm ? UiFont::Md : UiFont::Lg) : bf;
+  const UiFont draw_f = m.body_scale ? large_body_font(bf) : bf;
   const int blh = Canvas::line_height_ui(draw_f);
   auto lines = wrap_text_ui(m.body, text_w, draw_f);
   int total = static_cast<int>(lines.size());
@@ -1619,7 +1631,8 @@ void draw_icon(Canvas& c, int x, int y, SettingRow::Icon icon, int scale, uint16
 
 // The settings list: rows of a fixed height, except the selected one, which also
 // holds its description. Coordinates are relative to the list's top.
-int settings_row_base(int s, int touch_px) {
+int settings_row_base(int s, int touch_px, bool compact) {
+  if (compact) return Canvas::line_height(1) + 6;
   const UiFont bf = s <= 1 ? UiFont::Sm : (s == 2 ? UiFont::Md : UiFont::Lg);
   return std::max(Canvas::line_height_ui(bf) + 6 * s, touch_px * 2 / 3);
 }
@@ -1646,7 +1659,7 @@ std::vector<std::string> Ui::settings_desc(const UiModel& m) const {
 int Ui::settings_view_h() const { return info_.height - layout_.bottom_h - layout_.top_h - layout_.header_h; }
 
 int Ui::settings_row_h(const UiModel& m, int i) const {
-  const int s = layout_.scale, base = settings_row_base(s, touch_px_);
+  const int s = layout_.scale, base = settings_row_base(s, touch_px_, panel_.compact_text);
   if (i != m.settings_sel) return base;
   const int desc_lh = Canvas::line_height_ui(small_font());
   const int desc_lines = static_cast<int>(settings_desc(m).size());
@@ -1656,7 +1669,7 @@ int Ui::settings_row_h(const UiModel& m, int i) const {
 }
 
 int Ui::settings_row_top(const UiModel& m, int i) const {
-  const int s = layout_.scale, base = settings_row_base(s, touch_px_);
+  const int s = layout_.scale, base = settings_row_base(s, touch_px_, panel_.compact_text);
   int top = 2 * s + i * (base + 2 * s);
   if (i > m.settings_sel && m.settings_sel >= 0) top += settings_row_h(m, m.settings_sel) - base;
   return top;
@@ -1671,7 +1684,7 @@ int Ui::settings_max_scroll(const UiModel& m) const {
 int Ui::settings_scroll_for(const UiModel& m, int scroll) const {
   if (m.settings_sel < 0 || m.settings_sel >= static_cast<int>(m.settings.size())) return 0;
   const int s = layout_.scale, view = settings_view_h();
-  const int base = settings_row_base(s, touch_px_);
+  const int base = settings_row_base(s, touch_px_, panel_.compact_text);
   const int top = settings_row_top(m, m.settings_sel) - 2 * s - (m.settings_sel > 0 ? base / 2 : 0);
   const int bottom = settings_row_top(m, m.settings_sel) + settings_row_h(m, m.settings_sel) + 2 * s +
                      (m.settings_sel + 1 < static_cast<int>(m.settings.size()) ? base / 2 : 0);
@@ -1703,7 +1716,7 @@ Ui::Rect Ui::settings_bar(const UiModel& m) const {
   if (m.screen != Screen::Settings || m.settings_sel < 0 || m.settings_sel >= static_cast<int>(m.settings.size()) ||
       m.settings[static_cast<size_t>(m.settings_sel)].kind != SettingRow::Kind::Slider)
     return {};
-  const int s = layout_.scale, lh = Canvas::line_height_ui(small_font()), base = settings_row_base(s, touch_px_);
+  const int s = layout_.scale, lh = Canvas::line_height_ui(small_font()), base = settings_row_base(s, touch_px_, panel_.compact_text);
   const int bar_w = settings_max_scroll(m) > 0 ? 3 * s : 0;
   const int bx = 18 * s, right = info_.width - 7 * s - bar_w;
   const int top = layout_.top_h + layout_.header_h + settings_row_top(m, m.settings_sel) -
@@ -1728,7 +1741,7 @@ void Ui::draw_settings(Canvas& c, const UiModel& m, int y0, int y1) {
   const int s = layout_.scale, w = info_.width;
   const UiFont bf = body_font(), sf = small_font();
   const int bf_h = Canvas::line_height_ui(bf), sf_h = Canvas::line_height_ui(sf);
-  const int base = settings_row_base(s, touch_px_);
+  const int base = settings_row_base(s, touch_px_, panel_.compact_text);
   const int max_scroll = settings_max_scroll(m);
   const int scroll = std::max(0, std::min(m.settings_scroll, max_scroll));
   const int bar_w = max_scroll > 0 ? 3 * s : 0;
@@ -1852,9 +1865,9 @@ Ui::HeroGeom Ui::hero_geom(const UiModel& m) const {
   HeroGeom g;
   const int s = layout_.scale, w = info_.width;
   const bool compact = layout_.main_h < 160;
-  const UiFont hf = compact ? UiFont::Sm : head_font(), sf = small_font();
+  const UiFont sf = small_font(), hf = compact ? sf : head_font();
   const int hlh = Canvas::line_height_ui(hf);
-  const int slh = compact && m.caption_lines > 1 ? std::max(15, Canvas::line_height_ui(sf) - 2) : Canvas::line_height_ui(sf);
+  const int slh = compact && sf == UiFont::Sm && m.caption_lines > 1 ? std::max(15, Canvas::line_height_ui(sf) - 2) : Canvas::line_height_ui(sf);
   const int avail_w = w - 6 * s;
   if (!m.detail.empty()) g.detail = wrap_text_ui(m.detail, avail_w, sf);
   const int buttons_h = m.yes.empty() && m.no.empty() ? 0 : Canvas::line_height_ui(body_font()) + 9 * s;
@@ -2058,9 +2071,9 @@ void Ui::draw_hero(Canvas& c, const UiModel& m) {
   const int y0 = layout_.top_h;
   const int y1 = info_.height - layout_.bottom_h;
   const bool compact = layout_.main_h < 160;
-  const UiFont hf = compact ? UiFont::Sm : head_font(), sf = small_font(), bf = body_font();
+  const UiFont sf = small_font(), hf = compact ? sf : head_font(), bf = body_font();
   const int hlh = Canvas::line_height_ui(hf);
-  const int slh = compact && m.caption_lines > 1 ? std::max(15, Canvas::line_height_ui(sf) - 2) : Canvas::line_height_ui(sf);
+  const int slh = compact && sf == UiFont::Sm && m.caption_lines > 1 ? std::max(15, Canvas::line_height_ui(sf) - 2) : Canvas::line_height_ui(sf);
   c.fill_rect(0, y0, w, y1 - y0, bg_);
 
   const HeroGeom g = hero_geom(m);
@@ -2148,7 +2161,15 @@ void Ui::draw_bottom(Canvas& c, const UiModel& m) {
   const int y0 = info_.height - layout_.bottom_h;
   c.fill_rect(0, y0, info_.width, layout_.bottom_h, panel_.round ? bg_ : kSurface);
   if (!panel_.round) c.fill_rect(0, y0, info_.width, 1, kBorder);
-  text_fit_center(c, info_.width / 2, y0 + std::max(0, (layout_.bottom_h - Canvas::line_height_ui(sf)) / 2), m.hint,
+  const int center = y0 + layout_.bottom_h / 2;
+  if (m.screen == Screen::Ready && draw_keyboard_hint(c, info_.width - 5, center,
+      display_.keyboard_layout(), Canvas::text_ui_width(m.hint, sf) + 10)) {
+    c.text_ui(5, center - 3 - font::kAsciiYOffset, m.hint, sf, kDim);
+    return;
+  }
+  const int ty = panel_.compact_text ? center - 3 - font::kAsciiYOffset
+                                    : y0 + std::max(0, (layout_.bottom_h - Canvas::line_height_ui(sf)) / 2);
+  text_fit_center(c, info_.width / 2, ty, m.hint,
                   info_.width - 6 * s, sf, kDim);
 }
 

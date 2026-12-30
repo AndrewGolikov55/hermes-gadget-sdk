@@ -197,6 +197,9 @@ std::string latest_lines(const std::string& text, int cols) {
 }  // namespace
 
 const App::Route App::kRoutes[] = {
+#if HG_CARD_OUTBOX
+    {"outbox.receipt", &App::h_outbox_receipt},
+#endif
     {"challenge", &App::h_challenge},     {"welcome", &App::h_welcome},
     {"pairing", &App::h_pairing},         {"paired", &App::h_paired},
     {"unpaired", &App::h_unpaired},       {"turn.start", &App::h_turn_start},
@@ -321,7 +324,11 @@ void App::begin(bool entropy_ready) {
   if (hal_.storage && !WifiNetworks::recover(*hal_.storage))
     log(LogLevel::Warn, "Wi-Fi settings recovery pending; keeping the previous configuration");
   load_settings();
-  agent_profile_ = setting("profile", "default");  // shown until Hermes confirms it; not a console setting
+  // Restore the destination before opening the offline queue.
+  agent_profile_ = setting("profile", "default");
+#if HG_CARD_OUTBOX
+  if (hal_.outbox) init_outbox();
+#endif
 
   if (hal_.speaker) {
     Action vol;
@@ -558,6 +565,9 @@ const char* App::activity() const {
 }
 
 void App::drop_session(std::string_view reason) {
+#if HG_CARD_OUTBOX
+  if (box_) reset_delivery();
+#endif
   last_close_ = std::string(reason);
   // Every end of a session, whoever noticed it: the transport, a timeout or the network.
   ++closes_total_;
@@ -571,8 +581,13 @@ void App::drop_session(std::string_view reason) {
   }
   // A buffered recording outlives the connection: recording goes on (or, finished, waits),
   // and all of it goes again once the device is back online (resend_recording).
-  const bool keep = rec_on_ && (mode_ == Mode::Listening || mode_ == Mode::Thinking);
-  if (keep) {
+#if HG_CARD_OUTBOX
+  const bool local_capture = box_ && box_->recording;
+#else
+  constexpr bool local_capture = false;
+#endif
+  const bool keep = local_capture || (rec_on_ && (mode_ == Mode::Listening || mode_ == Mode::Thinking));
+  if (keep && !local_capture) {
     if (rec_live_) ++rec_stats_.held;  // once per loss, not per failed reconnect
     rec_live_ = false;
     rec_.rewind();
@@ -585,7 +600,7 @@ void App::drop_session(std::string_view reason) {
     log(LogLevel::Warn, std::string("connection lost during a recording; ") +
                             (rec_done_ ? "it waits to be sent again" : "still recording") + ", " +
                             std::to_string(rec_.size() / 2 * 1000 / profile_.mic_rate) + " ms held");
-  } else {
+  } else if (!local_capture) {
     if (rec_on_) discard_recording();
   if (mode_ == Mode::Listening) {
     if (hal_.mic) hal_.mic->stop();
@@ -759,6 +774,9 @@ void App::send_hello() {
   if (thumb_px_) hello.set("thumbs", std::move(held));
   if (!access_token_.empty()) hello.set("token", access_token_);
   if (display_sleeping_) hello.set("display_sleeping", true);
+#if HG_CARD_OUTBOX
+  if (box_) hello.set("outbox_v", 1);
+#endif
   send(hello);
   sensors_dirty_ = false;
   display_sleep_sent_ = display_sleeping_;
@@ -832,6 +850,9 @@ void App::h_welcome(const json::Value& m) {
   if (m["profile"].is_string()) set_agent_profile(m["profile"].as_string());
   profile_pending_.clear();  // the welcome says which profile answers
   set_agent_name(m);
+#if HG_CARD_OUTBOX
+  if (box_) welcome_outbox(m);
+#endif
   // A freshly installed firmware has reached Hermes, so it can take the next update: keep it.
   if (hal_.updater && hal_.updater->pending_verify() && !hal_.transport->relayed()) {
     hal_.updater->confirm();
@@ -901,6 +922,9 @@ void App::h_profiles(const json::Value& m) {
 void App::h_profile(const json::Value& m) {
   const std::string& error = m["error"].as_string();
   const std::string& profile = m["profile"].as_string();
+#if HG_CARD_OUTBOX
+  if (box_ && error.empty() && profile != agent_profile_) reset_delivery();
+#endif
   if (error.empty()) set_agent_profile(profile);  // a refusal changes nothing
   // Only the answer to a pending switch (its profile, or a refusal) ends the wait; a profile Hermes
   // sends on its own, such as a reset to default, does not.
@@ -1246,6 +1270,14 @@ void App::h_paired(const json::Value& m) {
 }
 
 void App::h_unpaired(const json::Value& m) {
+#if HG_CARD_OUTBOX
+  if (box_) {
+    if (box_->recording) cancel_listening("unpaired");
+    reset_delivery();
+    box_->enabled=false;
+    hal_.storage->set("ob_enable","0");
+  }
+#endif
   paired_ = false;
   interpret_off();
   unpaired_reason_ = m["reason"].as_string();
@@ -1330,6 +1362,7 @@ void App::h_interpret(const json::Value& m) {
     notice_until_ = 0;
     status_.clear();
   }
+  if (hal_.display) hal_.display->hide_editor();
   interpret_ = true;
   interpret_label_ = m["label"].as_string().substr(0, 24);
 }
@@ -1420,6 +1453,7 @@ void App::h_audio_start(const json::Value& m) {
   }
   if (!hal_.speaker->begin(rate)) {
     log(LogLevel::Warn, "speaker refused stream");
+    set_hint_flash(tr(i18n::Msg::SpeakerUnavailable));
     return;
   }
   in_stream_ = static_cast<int>(m["stream"].as_int(0));
@@ -1689,6 +1723,7 @@ void App::h_prompt(const json::Value& m) {
   prompt_title_ = m["title"].as_string();
   prompt_text_ = m["text"].as_string();
   prompt_since_ = now();
+  prompt_covered_=mode_==Mode::Listening || (hal_.display && hal_.display->covers_controls());
   double ttl = m["ttl_s"].as_number(0);
   prompt_until_ = ttl <= 0 ? 0 : after_seconds(now(), ttl);
   // The question goes first: a showing alarm steps back and rings again once the question is gone.
@@ -1714,6 +1749,7 @@ bool App::touch_presses_talk() const {
 
 bool App::prompt_armed(uint32_t pressed_at) const {
   // Guards against a press meant for something else landing on a question that just appeared.
+  if (prompt_covered_ || (hal_.display && hal_.display->covers_controls())) return false;
   return static_cast<int32_t>(pressed_at - prompt_since_) >= static_cast<int32_t>(kPromptArmMs);
 }
 
@@ -1778,6 +1814,7 @@ void App::h_choice_close(const json::Value& m) {
 bool App::choice_armed(uint32_t pressed_at) const {
   // Counted from when the choice last came to the front: from under a yes/no question, a
   // recording or a battery alert it is as new to the user as when it arrived.
+  if (hal_.display && hal_.display->covers_controls()) return false;
   return choice_front_ && static_cast<int32_t>(pressed_at - choice_since_) >= static_cast<int32_t>(kPromptArmMs);
 }
 
@@ -2034,7 +2071,11 @@ void App::on_button(Button button, bool pressed, bool touch) {
           if (hands_free_) finish_listening();
           return;
         }
-        if (!can_talk()) {
+        if (!can_talk()
+#if HG_CARD_OUTBOX
+            && !outbox_enabled()
+#endif
+        ) {
           set_hint_flash(tr(phase_ == Phase::Online ? i18n::Msg::ApprovePairingFirst : i18n::Msg::NotConnected));
           return;
         }
@@ -2126,6 +2167,13 @@ void App::on_button(Button button, bool pressed, bool touch) {
 }
 
 void App::start_listening(bool hands_free) {
+#if HG_CARD_OUTBOX
+  if (outbox_enabled() && hal_.display && hal_.display->covers_controls()) {
+    auto draft=hal_.display->editor_draft();
+    if (draft!=saved_draft() && !save_draft(draft)) return;
+    hal_.display->hide_editor();
+  }
+#endif
   phone_recording_ = 0;
   stop_playback();
   dismiss_overlay();
@@ -2158,6 +2206,20 @@ void App::start_listening(bool hands_free) {
   rec_started_at_ = now();
   rec_interpret_ = interpret_;
   // Buffered, a start that didn't go leaves the recording held: tick() sends it all on a new stream.
+#if HG_CARD_OUTBOX
+  if (outbox_enabled() && !interpret_ && profile_.mic_rate == 16000) {
+    auto& b=*box_;
+    pause_upload();
+    if (!b.files->begin_voice()) {
+      hal_.mic->stop(); storage_error(); mode_=Mode::Idle; return;
+    }
+    request_id_=b.files->recording_id();
+    b.recording=true; b.failed=false; b.captured=0;
+    rec_on_=rec_live_=false;
+    b.live=route_ok() && !outbox_count() && send_audio_start();
+    mic_encoded_=false;
+  } else
+#endif
   rec_live_ = send_audio_start();
   mode_ = Mode::Listening;
   mode_since_ = now();
@@ -2192,9 +2254,27 @@ bool App::build_mic_frame(const uint8_t* pcm, size_t bytes) {
 // The frame built so far (all of it, or the part left at the end) as one binary message.
 void App::send_mic_frame() {
   if (mic_pending_.empty()) return;
+#if HG_CARD_OUTBOX
+  if (box_ && box_->recording) {
+    auto& b=*box_;
+    const auto bytes=mic_pending_.size()*2;
+    if (!b.failed && !b.files->append(reinterpret_cast<const uint8_t*>(mic_pending_.data()),bytes)) {
+      b.failed=true;
+      if (b.live) send(proto::message("audio.cancel"));
+      b.live=false;
+    }
+    if (!b.live) { mic_pending_.clear(); return; }
+  }
+#endif
   if (!build_mic_frame(reinterpret_cast<const uint8_t*>(mic_pending_.data()), mic_pending_.size() * 2) ||
       !hal_.transport->send_binary(frame_buf_.data(), frame_buf_.size()))
     ++mic_unsent_;
+#if HG_CARD_OUTBOX
+  if (box_ && box_->recording && mic_unsent_) {
+    box_->live=false;
+    send(proto::message("audio.cancel"));
+  }
+#endif
   ++mic_seq_;
   mic_pending_.clear();
 }
@@ -2204,6 +2284,28 @@ void App::finish_listening() {
   phone_recording_ = 0;
   talk_key_armed_ = false;  // a recording on its way to Hermes is not one a second press can take back
   if (hal_.mic) hal_.mic->stop();
+#if HG_CARD_OUTBOX
+  if (box_ && box_->recording) {
+    auto& b=*box_;
+    send_mic_frame();
+    b.recording=false;
+    mode_=Mode::Idle;
+    if (b.failed || hal_.mic->capture_gap() || !b.files->finish()) {
+      if (b.live) send(proto::message("audio.cancel"));
+      b.files->cancel();
+      storage_error();
+      return;
+    }
+    set_hint_flash(tr(i18n::Msg::ObSaved));
+    if (b.live && route_ok()) {
+      if (!b.files->head(b.item) || b.item.id!=request_id_) { storage_error(); return; }
+      b.stream=mic_stream_; b.frame=mic_seq_;
+      send_committed();
+    }
+    b.live=false;
+    return;
+  }
+#endif
   if (rec_on_) {
     // audio.end goes once the link has taken all of the recording (pump_recording).
     rec_done_ = true;
@@ -2271,6 +2373,12 @@ bool App::cancel_revoked_recording() {
 }
 
 void App::cancel_listening(std::string_view why) {
+#if HG_CARD_OUTBOX
+  if (box_ && box_->recording) {
+    box_->files->cancel(); box_->recording=false; box_->live=false;
+    mic_pending_.clear();
+  }
+#endif
   phone_recording_ = 0;
   if (hal_.mic) hal_.mic->stop();
   discard_recording();
@@ -2313,7 +2421,11 @@ void App::go_home() {
 bool App::send_audio_start() {
   // Every stream starts its encoder afresh, as Hermes starts a decoder. One that can't start
   // (no memory) leaves this recording as PCM16, which Hermes always takes.
-  mic_encoded_ = mic_encode_ok_ && hal_.mic_encoder->begin(profile_.mic_rate);
+  mic_encoded_ =
+#if HG_CARD_OUTBOX
+      !(box_ && box_->recording) &&
+#endif
+      mic_encode_ok_ && hal_.mic_encoder->begin(profile_.mic_rate);
   frame_ready_ = 0;
   json::Value start = proto::message("audio.start");
   start.set("id", request_id_)
@@ -2321,6 +2433,9 @@ bool App::send_audio_start() {
       .set("rate", profile_.mic_rate)
       .set("format", mic_encoded_ ? hal_.mic_encoder->format() : "pcm16")
       .set("mode", hands_free_ ? "tap" : "hold");
+#if HG_CARD_OUTBOX
+  if (box_ && box_->recording) start.set("route",box_->route).set("outbox_v",1);
+#endif
   // Sent again after a lost connection: how long ago it began. Hermes may ignore it.
   if (rec_resends_) start.set("resent", rec_resends_).set("age_ms", now() - rec_started_at_);
   // Said to be translated, whenever it arrives: Hermes never answers it (interpreter mode).
@@ -2455,6 +2570,13 @@ void App::on_mic_samples(const int16_t* samples, size_t count) {
     return;
   }
   if (mode_ != Mode::Listening || count == 0 || cancel_revoked_recording()) return;
+#if HG_CARD_OUTBOX
+  if (box_ && box_->recording) {
+    count=std::min<size_t>(count,960000-box_->captured);
+    box_->captured+=count;
+    if (!count) { finish_listening(); return; }
+  }
+#endif
   level_ = level_percent(rms(samples, count));
   if (rec_on_) {
     const size_t dropped = count - rec_.append(samples, count);
@@ -2500,6 +2622,9 @@ void App::submit_text(std::string_view text) {
   if (settings_open()) close_settings();
   std::string t = trim(text);
   if (t.empty()) return;
+#if HG_CARD_OUTBOX
+  if (t.front()!='/' && outbox_enabled()) { queue_text(text,false); return; }
+#endif
   if (!can_talk()) {
     set_hint_flash(tr(i18n::Msg::NotConnected));
     update_model();
@@ -2843,6 +2968,9 @@ void App::h_ota_abort(const json::Value&) {
 void App::tick() {
   cancel_revoked_recording();
   const uint32_t t = now();
+#if HG_CARD_OUTBOX
+  if (box_) pump_outbox(t);
+#endif
   power_tick();
   motion_tick();
   clock_tick();
@@ -3020,7 +3148,11 @@ void App::update_model() {
   const bool choice_was_front = choice_front_;
   choice_front_ = false;
   // A recording held through a lost connection keeps its screen over the connecting ones.
-  const bool held = recording_held() && (mode_ == Mode::Listening || mode_ == Mode::Thinking);
+  const bool held =
+#if HG_CARD_OUTBOX
+      (box_ && box_->recording) ||
+#endif
+      (recording_held() && (mode_ == Mode::Listening || mode_ == Mode::Thinking));
   if (mode_ != Mode::Responding) reply_shown_ = false;
   m.title = name_;
   m.lang = lang_;
@@ -3248,7 +3380,7 @@ void App::update_model() {
                : profile_.touch_screen && touch_talk_ ? std::string(tr(Msg::LiftFingerToSend))
                                        : tr(Msg::ReleaseToSend, {talk});
     // The connection was lost: recording goes on, and all of it is sent once it is back.
-    if (held) m.detail = tr(Msg::OfflineStillRecording);
+    if (held && !online()) m.detail = tr(Msg::OfflineStillRecording);
     m.hint = tr(Msg::ButtonToDiscard, {cancel});
     // The part of the recording limit used so far (the edge ring).
     m.progress_permille = static_cast<int16_t>(
@@ -3447,8 +3579,28 @@ void App::update_model() {
       *power_status_->battery_percent <= 10 && power_status_->external_power == false)
     m.detail = tr(Msg::LowBattery);
   if (!hint_flash_.empty()) m.hint = hint_flash_;
+#if HG_CARD_OUTBOX
+  if (box_ && box_->enabled && !settings_open() && !prompt_showing()) {
+    auto& b=*box_;
+    const auto pending = outbox_count();
+    if (b.failed) m.hint=b.reason+" | "+tr(Msg::ObOffline);
+    else if (outbox_blocked()) m.hint=b.reason;
+    else if (online() && b.offered!=b.route) m.hint=tr(Msg::ObRoute);
+    else if (pending && m.screen == Screen::Ready && hint_flash_.empty() &&
+             hal_.display && !hal_.display->keyboard_layout().empty()) {
+      // Leave room for Ctrl+Space and the layout badge on the 240 px display.
+      m.hint = std::string(tr(talk_mode_ == TalkMode::Tap ? Msg::TalkTap : Msg::TalkHold)) + " " + talk;
+    }
+    if (pending) m.hint = "Queue " + std::to_string(pending) + " | " + m.hint;
+  }
+#endif
   // The press guard counts from when the choice comes to the front (choice_armed).
-  choice_front_ = m.screen == Screen::Choice;
+  const bool covered=hal_.display && hal_.display->covers_controls();
+  if (m.screen==Screen::Prompt) {
+    if (prompt_covered_ && !covered) prompt_since_=now();
+    prompt_covered_=covered;
+  }
+  choice_front_ = m.screen == Screen::Choice && !covered;
   if (choice_front_ && !choice_was_front) choice_since_ = now();
   if (!display_sleeping_) render(m);
 }
@@ -3503,6 +3655,17 @@ json::Value App::status_value() const {
     if (!tunnel_detail_.empty()) tn.set("detail", tunnel_detail_);
     s.set("tailnet", tn);
   }
+#if HG_CARD_OUTBOX
+  if (box_) {
+    auto state=json::Value::object();
+    state.set("compatible",online() && paired_ && !box_->route.empty() &&
+                           box_->offered==box_->route && box_->target==outbox_target())
+         .set("offered",box_->offer).set("enabled",box_->enabled)
+         .set("ready",outbox_enabled()).set("pending",outbox_count())
+         .set("blocked",outbox_blocked()).set("failed",box_->failed);
+    s.set("outbox",state);
+  }
+#endif
   s.set("display_sleeping", display_sleeping_);
   if (can_sleep_face_down()) s.set("face_down", face_down_);
   // The language the screen is in, and whether it follows Hermes's (`language` auto).

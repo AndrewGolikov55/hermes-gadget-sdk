@@ -96,27 +96,41 @@ def gateway(tmp_path, request):
     (home / "config.yaml").write_text(config, encoding="utf-8")
     env = {**os.environ, "HERMES_HOME": str(home), "PYTHONUTF8": "1"}
     log = open(tmp_path / "gateway.out", "w", encoding="utf-8")
-    proc = subprocess.Popen([str(VENV_PY), "-m", "hermes_cli.main", "gateway", "run"], cwd=AGENT_DIR, env=env,
-                            stdout=log, stderr=subprocess.STDOUT)
-    deadline = time.monotonic() + 120
     url = f"ws://127.0.0.1:{gadget_port}/gadget"
-    while time.monotonic() < deadline:
-        with socket.socket() as s:
-            if s.connect_ex(("127.0.0.1", gadget_port)) == 0:
-                break
-        if proc.poll() is not None:
-            pytest.fail(f"gateway exited: {(tmp_path / 'gateway.out').read_text(errors='replace')[-3000:]}")
-        time.sleep(0.5)
-    else:
-        pytest.fail("gateway did not open the gadget port")
-    yield {"url": url, "home": home, "api": fake_openai.Handler.requests_log}
-    proc.terminate()
+    proc = None
+
+    def stop():
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=10)
+
+    def restart():
+        nonlocal proc
+        stop()
+        proc = subprocess.Popen([str(VENV_PY), "-m", "hermes_cli.main", "gateway", "run"], cwd=AGENT_DIR, env=env,
+                                stdout=log, stderr=subprocess.STDOUT)
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline:
+            with socket.socket() as s:
+                if s.connect_ex(("127.0.0.1", gadget_port)) == 0:
+                    break
+            if proc.poll() is not None:
+                pytest.fail(f"gateway exited: {(tmp_path / 'gateway.out').read_text(errors='replace')[-3000:]}")
+            time.sleep(0.5)
+        else:
+            pytest.fail("gateway did not open the gadget port")
+
     try:
-        proc.wait(timeout=30)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-    log.close()
-    api_server.shutdown()
+        restart()
+        yield {"url": url, "home": home, "api": fake_openai.Handler.requests_log, "restart": restart}
+    finally:
+        stop()
+        log.close()
+        api_server.shutdown()
 
 
 def test_device_pairs_talks_and_is_driven_by_the_agent(gateway, make_sim):

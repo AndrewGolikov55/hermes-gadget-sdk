@@ -78,3 +78,21 @@ def decode_key(b64: str) -> bytes | None:
 
 def message(type_: str, **fields) -> dict:
     return {"type": type_, **fields}
+
+
+def parse_claim(msg: dict):
+    """A v1 outbox message is never silently interpreted as legacy traffic."""
+    from .receipts import Claim
+
+    def hex_field(key: str, length: int) -> str:
+        value = msg.get(key)
+        if not isinstance(value, str) or len(value) != length or not re.fullmatch("[a-f0-9]+", value):
+            raise ValueError(key)
+        return value
+
+    kind, size = msg.get("kind"), msg.get("size")
+    if type(msg.get("outbox_v")) is not int or msg["outbox_v"] != 1 or type(size) is not int or size < 1:
+        raise ValueError("version/size")
+    if not (kind == "text" and size <= 1024 or kind == "pcm16" and size <= 1920000 and size % 2 == 0):
+        raise ValueError("kind/size")
+    return Claim(hex_field("route", 32), hex_field("id", 32), kind, size, hex_field("sha256", 64))

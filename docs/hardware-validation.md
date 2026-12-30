@@ -11,7 +11,8 @@ Firmware builds and simulator tests check software behavior. A physical verifica
 | Model | Display and input | Audio | Power support | Verification |
 |---|---|---|---|---|
 | OpenGND S1 (SKU-01) | NV3031A 320×240 IPS SPI; CST226SE touch (`0x5A`); top quadrature rotary dial + push (`KNOB`), `SW3` (`BACK`), `SW4` (screen sleep / power off) | ES7210 microphones (MIC1+MIC2) and ES8311 speaker (`amp_supply_v=3.3`, NS4150B PA on GPIO 45) | RTC-held `IO7` soft-power latch, 4:1 VBAT ADC, TP4056 `CHRG_STAT`, 2-stage RWDT supervisor (`ognd_pwr_sup`), UVLO < 3.25 V | Experimental; [partial physical report](#opengnd-s1-partial-physical-report) (boot, display, touch, encoder, Wi-Fi, settings, battery verified on one unit; live Hermes voice turn & OTA pending) |
-| M5Stack Cardputer ADV, K132-Adv / Stamp-S3A | ST7789 240x135; G0 and TCA8418 keyboard; local ASCII editor | ES8311 microphone and speaker, BCLK-derived clock | Calibrated battery voltage and screen timeout; mechanical power switch; no charge-state or percentage | Experimental; [port status](#cardputer-adv-port-status); full physical checklist pending |
+| M5Stack Cardputer v1.1, K132-V11 | ST7789 240×135, G0, 74HC138 keyboard, multi-layout editor (host tests only) | PDM SPM1423, I2S NS4168 | Mechanical switch, voltage divider | Experimental local port. Full physical checklist pending |
+| M5Stack Cardputer ADV, K132-Adv / Stamp-S3A | ST7789 240x135; G0 and TCA8418 keyboard; local multi-layout editor | ES8311 microphone and speaker, BCLK-derived clock | Calibrated battery voltage and screen timeout; mechanical power switch; no charge-state or percentage | Experimental; [port status](#cardputer-adv-port-status); full physical checklist pending |
 | ESP32-S3-DevKitC-1 N8R8 breadboard | Wired ST7789, TALK and CANCEL buttons | Wired I2S microphone; optional MAX98357A speaker | External power | CI build; physical report not recorded |
 | Waveshare ESP32-S3-LCD-1.54, SKUs 33866/33867, and Touch-LCD-1.54, SKUs 33868/33869 | ST7789 240×240; BOOT, PLUS and PWR (screen on/off, hold to power off); CST816 touch on the touch SKUs | ES7210 microphones and ES8311 speaker | Calibrated voltage, charging signal, battery latch and screen timeout; idle CPU at 80 MHz and light sleep while dozing on battery; USB bypasses shutdown | CI build; physical report not recorded |
 | Waveshare ESP32-S3-Touch-LCD-1.83, SKUs 32790/32791 | ST7789P 240×284; CST816D touch, BOOT and PWR (short press from the AXP2101 turns the screen off and on) | ES7210 microphones (MIC1 and MIC2) and ES8311 speaker; echo reference unused | AXP2101 voltage, charging and external power; ALDO1 at 3.3 V for the microphone; no measured battery curve; IMU, RTC and TF card unused | Experimental; firmware builds; not run on a board; full checklist not completed |
@@ -377,7 +378,9 @@ The text editor sends through the unchanged Hermes Gadget protocol.
 Not implemented: SD storage, IR, BMI270 motion, battery percentage, charge-state
 telemetry or software shutdown. The mechanical power switch remains usable.
 Without PSRAM, voice streams live and is not retained through a lost connection.
-Keyboard entry is ASCII; the normal Gadget font can display Russian replies.
+Keyboard input supports English plus a selectable second layout.
+Check Ctrl+Space, mixed UTF-8 text, deletion and restoring the selected layout
+after power cycling on the physical keyboard. The new layouts have host tests only.
 
 The owner reports working keyboard/text entry, G0 voice requests/responses and
 Wi-Fi settings retained through an off/on cycle on the installed 0.5.0-based
@@ -845,3 +848,31 @@ contributor with the serial console (entry, capture and leaving by hand).
 - **Hardware verified:** a linked report identifies the exact revision and tested firmware, covers the checklist, and states any limitations.
 
 A report for one model or revision does not verify another. Keep earlier reports when adding a new one so users can find the firmware and hardware combination they own. Update this page in the same pull request that adds a port or changes its verified capabilities.
+
+## Cardputer v1.1 outbox
+
+Pending physical validation. Use disposable synthetic messages and a separate
+test gateway. The host test card injects faults in memory with checksums. Only
+the v1.1 ESP-IDF build uses the actual SD bus and authenticated encryption.
+
+1. Obtain installation approval. Identify the board, read the real partition
+   table and inspect the card. Verify a fresh backup, app-only manifest, digest,
+   size and target. Preserve the launcher, other apps and settings. Do not format.
+2. Boot without a card and with the option declined. Compare voice, reply audio,
+   38×9 scrolling, layouts, settings and power consumption to the previous build.
+3. Enable with an empty test card. Verify typing and restoring 256 mixed glyphs,
+   the 257th key, Cancel, Enter, slash commands and the status bar in every UI
+   language. Enter five messages before the first reply. Interrupt a recording
+   with a reply, prompt and network loss at start, midway and on the last frame.
+4. Test a 60 s clip at 16 kHz. Measure write latency, queued mic events, display
+   response, TLS reconnect and minimum heap during capture, verification and
+   playback. Repeat with a slow card, a full card and 1,000 pending entries.
+   Check that missing samples, bad tags and short writes never run a partial task.
+5. On a spare test device/card, interrupt power at draft replacement, promotion,
+   sync, rename, admission and unlink. Test removal, reinsertion, a different
+   card, profile change, pairing change and a previous gateway. Confirm no
+   blind resends, and check unconfirmed status and both deletion steps.
+6. Check live transcription with the local extension and file STT with delayed
+   uploads. Verify TTS and count admissions after dropping a receipt and
+   restarting the gateway. A transcript held only in memory can be lost during
+   restart and require server-side transcription. Record measurements separately.

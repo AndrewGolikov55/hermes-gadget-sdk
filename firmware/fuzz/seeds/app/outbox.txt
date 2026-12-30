@@ -1,0 +1,3 @@
+p2
+{"type":"welcome","paired":true,"outbox_v":1,"route":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+{"type":"outbox.receipt","verdict":"accepted"}

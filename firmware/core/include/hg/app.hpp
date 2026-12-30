@@ -15,6 +15,15 @@
 #include <string_view>
 #include <vector>
 
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"
+#endif
+#if !defined(ESP_PLATFORM) || defined(CONFIG_HG_BOARD_CARDPUTER_V11)
+#define HG_CARD_OUTBOX 1
+#include "hg/outbox.hpp"
+#else
+#define HG_CARD_OUTBOX 0
+#endif
 #include "hg/crypto.hpp"
 #include "hg/frame_stats.hpp"
 #include "hg/hal.hpp"
@@ -169,6 +178,25 @@ class App {
   // --- device features ------------------------------------------------------
   // Sends typed text as a user message (keyboards, simulator, console).
   void submit_text(std::string_view text);
+#if HG_CARD_OUTBOX
+  bool outbox_enabled() const;
+  const char* draft_notice(bool command) const {
+    return tr(command ? i18n::Msg::ObCommand : i18n::Msg::ObFailed);
+  }
+  bool enable_outbox(bool enable);
+  bool queue_text(std::string_view text, bool promote=true);
+  bool personal_editor_allowed() const {
+    return !interpret_ && box_ && box_->enabled && box_->target==outbox_target();
+  }
+  uint32_t outbox_count() const;
+  bool outbox_blocked() const;
+  void bind_editor();
+  bool editor_matches() const;
+  bool save_draft(std::string_view text);
+  std::string saved_draft() const;
+  void retry_outbox();
+  bool discard_head();
+#endif
   // Records a sensor reading; reported to Hermes (rate limited).
   void set_sensor(std::string_view name, double value);
   // Reports a device event. With `notify_agent` the event is delivered to the
@@ -432,6 +460,33 @@ class App {
   // server message handlers
   void h_challenge(const json::Value& m);
   void h_welcome(const json::Value& m);
+#if HG_CARD_OUTBOX
+  struct Delivery {
+    enum Stage { Ready, Sending, Waiting, Pause, Blocked } stage = Ready;
+    std::unique_ptr<Outbox> files;
+    std::string route, offered, target, reason;
+    std::optional<std::string> edit_id;
+    Claim item;
+    uint64_t watermark = 0;
+    uint32_t due = 0, delay = 1000, offset = 0, poll = 0, captured = 0;
+    uint16_t frame = 0;
+    uint8_t stream = 0;
+    bool enabled = false, recording = false, live = false, failed = false, retry = false;
+    bool delayed_ack = false, offer = false, confirm = false;
+  };
+  std::unique_ptr<Delivery> box_;
+  void init_outbox();
+  void welcome_outbox(const json::Value&);
+  void reset_delivery();
+  void storage_error();
+  void pump_outbox(uint32_t);
+  void h_outbox_receipt(const json::Value&);
+  void send_committed();
+  void defer_delivery(bool retry);
+  void pause_upload();
+  bool route_ok() const;
+  std::string outbox_target() const;
+#endif
   void h_pairing(const json::Value& m);
   void h_paired(const json::Value& m);
   void h_unpaired(const json::Value& m);
@@ -700,8 +755,12 @@ class App {
   std::optional<i18n::Lang> hermes_lang_;  // from the last `welcome` that named one this firmware has
   enum class Menu : uint8_t { Closed, Volume, Brightness, TalkMode, TouchTalk, Profile, ProfileGrid, Microphone, Speaker, Display, Inputs,
                               Camera, Info, Power, BatteryAlert, BatteryAlertSound, ChargingNotice, ChargingSound, ChargedNotice, ChargedSound,
-                              WifiDeepSleep, IdleTimer, TouchWake, FaceDownSleep, Clock, PowerOff, WifiSetup, Phone, Language, DoubleHome,
-                              WakeTalk, Animation, FaceStyle, SdLog, Back };
+                              WifiDeepSleep, IdleTimer, TouchWake, FaceDownSleep, Clock, PowerOff, WifiSetup, Phone, Language, Keyboard, DoubleHome,
+                              WakeTalk, Animation, FaceStyle, SdLog,
+#if HG_CARD_OUTBOX
+                              OutboxMode, OutboxRetry, OutboxDelete,
+#endif
+                              Back };
   enum class HardwareCheck : uint8_t { None, Microphone, Speaker, Display, Inputs };
   Menu menu_ = Menu::Closed;
   // The settings list's scroll in pixels, and where it eases to. It follows the
@@ -992,6 +1051,7 @@ class App {
 
   // a yes/no question from Hermes (confirmations, command approvals)
   std::string prompt_id_, prompt_title_, prompt_text_;
+  bool prompt_covered_=false;
   uint32_t prompt_since_ = 0;
   uint32_t prompt_until_ = 0;  // 0 = until answered or withdrawn
 

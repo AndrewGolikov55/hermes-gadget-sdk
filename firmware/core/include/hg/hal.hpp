@@ -39,6 +39,8 @@ struct DisplayInfo {
   // An OLED/AMOLED panel: unlit pixels draw no power, so the background is
   // true black instead of the near-black used on backlit LCDs.
   bool emissive = false;
+  // Use the fixed-width 5x7 font for compact text displays.
+  bool compact_text = false;
 };
 
 // An RGB565 framebuffer owned by the port (PSRAM on hardware). On a board that
@@ -57,12 +59,20 @@ class Display {
   // every changed band once per window (see set_frame_origin), so nothing has
   // to change in the drawing code.
   virtual int framebuffer_rows() const { return 0; }
+  // Optional local keyboard. nullptr hides the setting, "" means English only.
+  virtual const char* extra_layout() const { return nullptr; }
+  virtual void next_layout() {}
+  virtual std::string_view keyboard_layout() const { return {}; }
   // Maps the framebuffer onto panel rows [y, y + framebuffer_rows()) for draws
   // and flushes until it is moved again. Ignored when framebuffer_rows() is 0.
   virtual void set_frame_origin(int y) { (void)y; }
   // True once when the panel can no longer be trusted to show what was flushed
   // (a transfer was lost and this display cannot hold the rows to resend them).
   // The UI answers it by redrawing the whole screen.
+  // A port editor may cover the entire panel, including approval controls.
+  virtual bool covers_controls() const { return false; }
+  virtual std::string_view editor_draft() const { return {}; }
+  virtual void hide_editor() {}
   virtual bool take_redraw_request() { return false; }
 };
 
@@ -72,6 +82,7 @@ class AudioIn {
  public:
   virtual ~AudioIn() = default;
   virtual bool start(uint32_t sample_rate) = 0;
+  virtual bool capture_gap() const { return false; }
   virtual void stop() = 0;
 };
 
@@ -221,6 +232,8 @@ class Power {
 };
 
 // Everything except `system` and `transport` may be null when the board lacks it.
+struct OutboxStore;
+
 struct Hal {
   System* system = nullptr;
   Transport* transport = nullptr;
@@ -233,6 +246,7 @@ struct Hal {
   Updater* updater = nullptr;
   Power* power = nullptr;
   Camera* camera = nullptr;  // optional; only camera-capable boards set it
+  OutboxStore* outbox = nullptr;
 };
 
 }  // namespace hg

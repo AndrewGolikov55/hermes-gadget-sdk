@@ -39,9 +39,14 @@ endif()
 if(IDF_TARGET STREQUAL "esp32s3" OR IDF_TARGET STREQUAL "esp32p4")
     list(APPEND HG_RGB_REQUIRES esp_lcd_st7701 esp_lcd_panel_io_additions)
 endif()
+if(CONFIG_HG_BOARD_CARDPUTER_V11)
+    set(HG_OUTBOX_SOURCE "port_outbox.cpp")
+    set(HG_OUTBOX_REQUIRES esp_driver_sdspi)
+endif()
 idf_component_register(
     SRCS
         "main.cpp"
+        ${HG_OUTBOX_SOURCE}
         "board.cpp"
         "port_amoled.cpp"
         "port_audio.cpp"
@@ -95,6 +100,7 @@ idf_component_register(
     # ESP-IDF 6.x dropped I2S, LEDC and the DAC from that catch-all, so name them
     # too; all three components exist in 5.x as well, where this is a no-op.
     PRIV_REQUIRES
+        ${HG_OUTBOX_REQUIRES}
         app_update
         bt
         driver

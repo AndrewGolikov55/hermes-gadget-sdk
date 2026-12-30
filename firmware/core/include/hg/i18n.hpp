@@ -120,6 +120,21 @@ namespace hg::i18n {
   X(FaceStyle,              "Face style") \
   X(FaceStyleMascot,        "Mascot\nShows the Hermes mascot or profile face.") \
   X(FaceStyleOrb,           "Orb\nShows a minimal breathing voice orb.") \
+  X(ObMenu, "SD outbox") \
+  X(ObInfo, "Save on SD? Key reset loses access.") \
+  X(ObOffer, "Save on SD? Tab: settings") \
+  X(ObSaved, "Saved") \
+  X(ObAccepted, "Accepted") \
+  X(ObFailed, "Not saved") \
+  X(ObHold, "Unconfirmed") \
+  X(ObRetry, "Check delivery") \
+  X(ObDelete, "Delete local copy") \
+  X(ObConfirm, "Again to delete. Task may still run.") \
+  X(ObRoute, "Destination changed") \
+  X(ObDenied, "Access denied") \
+  X(ObConflict, "ID conflict") \
+  X(ObCommand, "Command needs network") \
+  X(ObOffline, "Online only") \
   X(SdLog,                  "SD card logging") \
   X(SdLogOn,                "On\nThe log is copied to hermes.log on the microSD card.") \
   X(SdLogOff,               "Off\nNothing is written to the microSD card.") \
@@ -140,6 +155,9 @@ namespace hg::i18n {
   X(PhonePairedOffline,     "Phone paired, not connected.") \
   X(SelectToPairAnother,    "Select to pair another.") \
   X(Language,               "Language") \
+  X(Keyboard,               "Extra layout") \
+  X(KeyboardChoose,         "Select a second layout.") \
+  X(KeyboardSwitch,         "Ctrl+Space to switch.") \
   X(LanguageBody,           "{0}\nSelect for the next language.") \
   X(LanguageAuto,           "Automatic, as Hermes: {0}") \
   X(BackToHermes,           "Back to Hermes") \

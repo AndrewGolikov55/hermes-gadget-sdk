@@ -7,7 +7,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "freertos/queue.h"
-#if CONFIG_HG_BOARD_CARDPUTER_ADV
+#if CONFIG_HG_BOARD_CARDPUTER_ADV || CONFIG_HG_BOARD_CARDPUTER_V11
 #include "hg/protocol.hpp"
 #endif
 
@@ -16,7 +16,7 @@ namespace {
 
 const char* TAG = "hg.events";
 QueueHandle_t queue = nullptr;
-#if CONFIG_HG_BOARD_CARDPUTER_ADV
+#if CONFIG_HG_BOARD_CARDPUTER_ADV || CONFIG_HG_BOARD_CARDPUTER_V11
 SemaphoreHandle_t firmware_slots = nullptr;
 /** Identify complete firmware-channel events without interpreting their payload. */
 bool firmware_frame(EventType type, const void* data, size_t len) {
@@ -35,7 +35,7 @@ std::atomic<uint32_t> peak{0};     // the most events waiting at once
 // (audible gaps). Still cheap: an Event is a few words, and payloads live on the heap.
 void init() {
   queue = xQueueCreate(kDepth, sizeof(Event));
-#if CONFIG_HG_BOARD_CARDPUTER_ADV
+#if CONFIG_HG_BOARD_CARDPUTER_ADV || CONFIG_HG_BOARD_CARDPUTER_V11
   // No PSRAM: the sender's 64 KB OTA window can exhaust internal RAM while
   // flash writes stall the app task. Keep at most four 4 KB chunks in flight
   // here; waiting on the receive task lets TCP apply backpressure to Hermes.
@@ -81,7 +81,7 @@ bool enqueue(const Event& ev, TickType_t wait) {
  */
 bool post(EventType type, const void* data, size_t len, uint32_t generation, ConsoleRequest* console) {
   Event ev{type, generation, nullptr, len, console};
-#if CONFIG_HG_BOARD_CARDPUTER_ADV
+#if CONFIG_HG_BOARD_CARDPUTER_ADV || CONFIG_HG_BOARD_CARDPUTER_V11
   const bool firmware = firmware_frame(type, data, len);
   if (firmware && (!firmware_slots || xSemaphoreTake(firmware_slots, pdMS_TO_TICKS(2000)) != pdTRUE)) {
     ESP_LOGW(TAG, "timed out waiting for an OTA receive slot");
@@ -91,18 +91,18 @@ bool post(EventType type, const void* data, size_t len, uint32_t generation, Con
   if (data && len) {
     ev.data = copy(data, len);
     if (!ev.data) {
-#if CONFIG_HG_BOARD_CARDPUTER_ADV
+#if CONFIG_HG_BOARD_CARDPUTER_ADV || CONFIG_HG_BOARD_CARDPUTER_V11
       if (firmware) xSemaphoreGive(firmware_slots);
 #endif
       return false;
     }
   }
   TickType_t wait = pdMS_TO_TICKS(20);
-#if CONFIG_HG_BOARD_CARDPUTER_ADV
+#if CONFIG_HG_BOARD_CARDPUTER_ADV || CONFIG_HG_BOARD_CARDPUTER_V11
   if (firmware) wait = pdMS_TO_TICKS(2000);
 #endif
   if (!enqueue(ev, wait)) {
-#if CONFIG_HG_BOARD_CARDPUTER_ADV
+#if CONFIG_HG_BOARD_CARDPUTER_ADV || CONFIG_HG_BOARD_CARDPUTER_V11
     if (firmware) xSemaphoreGive(firmware_slots);
 #endif
     return false;
@@ -130,12 +130,12 @@ bool receive(Event& out, TickType_t wait) { return xQueueReceive(queue, &out, wa
  * while the app processes it. Clearing data prevents a second payload release.
  */
 void release(Event& ev) {
-#if CONFIG_HG_BOARD_CARDPUTER_ADV
+#if CONFIG_HG_BOARD_CARDPUTER_ADV || CONFIG_HG_BOARD_CARDPUTER_V11
   const bool firmware = firmware_frame(ev.type, ev.data, ev.len);
 #endif
   free(ev.data);
   ev.data = nullptr;
-#if CONFIG_HG_BOARD_CARDPUTER_ADV
+#if CONFIG_HG_BOARD_CARDPUTER_ADV || CONFIG_HG_BOARD_CARDPUTER_V11
   if (firmware) xSemaphoreGive(firmware_slots);
 #endif
 }

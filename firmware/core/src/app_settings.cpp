@@ -20,6 +20,7 @@ bool App::settings_title_hit(int x, int y) const {
 // Steps over the items this board can't offer.
 bool App::menu_offered(Menu item) const {
   switch (item) {
+    case Menu::Keyboard: return hal_.display && hal_.display->extra_layout();
     case Menu::Profile: return agent_profiles_.size() > 1;
     case Menu::ProfileGrid: return has_profile_grid() && agent_profiles_.size() > 1 && hal_.display != nullptr;
     case Menu::Power: return hal_.power != nullptr;
@@ -36,6 +37,10 @@ bool App::menu_offered(Menu item) const {
     case Menu::WakeTalk: return profile_.talk_key && hal_.mic != nullptr && hal_.display != nullptr;
     case Menu::Animation: return hal_.display != nullptr;
     case Menu::FaceStyle: return hal_.display != nullptr;
+#if HG_CARD_OUTBOX
+    case Menu::OutboxMode: return box_ && !box_->route.empty();
+    case Menu::OutboxRetry: case Menu::OutboxDelete: return outbox_blocked();
+#endif
     case Menu::SdLog: return profile_.sd_log && hal_.display != nullptr;
     case Menu::FaceDownSleep: return can_sleep_face_down();
     case Menu::Clock: return hal_.display != nullptr;
@@ -63,6 +68,12 @@ bool App::open_settings() {
   stop_playback();
   dismiss_overlay();
   menu_ = Menu::Volume;
+#if HG_CARD_OUTBOX
+  if (box_ && (box_->offer || outbox_blocked())) {
+    menu_=outbox_blocked()?Menu::OutboxRetry:Menu::OutboxMode;
+    box_->offer=false;
+  }
+#endif
   power_off_armed_ = false;
   check_result_.clear();
   update_model();
@@ -77,6 +88,9 @@ void App::stop_hardware_check() {
 }
 
 void App::close_settings() {
+#if HG_CARD_OUTBOX
+  if (box_) box_->confirm=false;
+#endif
   stop_hardware_check();
   menu_ = Menu::Closed;
   // The next visit starts at the top.
@@ -110,6 +124,9 @@ void App::settings_input(Button button, bool pressed) {
   if ((button == Button::Cancel && !pressed) ||
       ((button == Button::Up || button == Button::Down) && pressed)) {
     stop_hardware_check();
+#if HG_CARD_OUTBOX
+    if (box_) box_->confirm=false;
+#endif
     check_result_.clear();
     power_off_armed_ = false;
     settings_follow_ = true;
@@ -228,6 +245,13 @@ void App::settings_input(Button button, bool pressed) {
     case Menu::FaceStyle:
       console(minimal_face_ ? "set face_style mascot" : "set face_style orb");
       break;
+#if HG_CARD_OUTBOX
+    case Menu::OutboxMode: enable_outbox(!box_->enabled); break;
+    case Menu::OutboxRetry: retry_outbox(); close_settings(); return;
+    case Menu::OutboxDelete:
+      if (discard_head()) { close_settings(); return; }
+      break;
+#endif
     case Menu::SdLog:
       console(sd_log_ ? "set sd_log off" : "set sd_log on");
       break;
@@ -249,6 +273,9 @@ void App::settings_input(Button button, bool pressed) {
         power_off_armed_ = false;
         check_result_ = tr(hal_.power->power_off() ? i18n::Msg::PowerOffRequested : i18n::Msg::PowerOffFailed);
       }
+      break;
+    case Menu::Keyboard:
+      hal_.display->next_layout();
       break;
     case Menu::Language: {
       // English, each translation, then auto (follow Hermes), then English again.
@@ -386,11 +413,16 @@ SettingRow App::settings_row(Menu item, const std::string& label, const std::str
     case Menu::PowerOff: row.icon = Icon::Power; row.kind = Kind::Action; break;
     case Menu::WifiSetup: row.icon = Icon::Wifi; row.kind = Kind::Action; break;
     case Menu::Phone: row.icon = Icon::Phone; row.kind = Kind::Action; break;
+    case Menu::Keyboard: row.icon = Icon::Keys; break;
     case Menu::Language: row.icon = Icon::Globe; break;
     case Menu::DoubleHome: row.icon = Icon::Back; row.kind = Kind::Toggle; row.level = double_home_; break;
     case Menu::WakeTalk: row.icon = Icon::Talk; row.kind = Kind::Toggle; row.level = wake_talk_; break;
     case Menu::Animation: row.icon = Icon::Screen; row.kind = Kind::Toggle; row.level = animation_; break;
     case Menu::FaceStyle: row.icon = Icon::Person; break;
+#if HG_CARD_OUTBOX
+    case Menu::OutboxMode: row.icon=Icon::Info; row.kind=Kind::Toggle; row.level=box_->enabled; break;
+    case Menu::OutboxRetry: case Menu::OutboxDelete: row.icon=Icon::Info; row.kind=Kind::Action; break;
+#endif
     case Menu::SdLog: row.icon = Icon::Info; row.kind = Kind::Toggle; row.level = sd_log_; break;
     case Menu::Back: row.icon = Icon::Back; row.kind = Kind::Action; break;
     case Menu::Closed: break;
@@ -643,6 +675,16 @@ void App::settings_item(Menu item, UiModel& m) const {
       m.detail = tr(Msg::FaceStyle);
       m.body = tr(minimal_face_ ? Msg::FaceStyleOrb : Msg::FaceStyleMascot);
       break;
+#if HG_CARD_OUTBOX
+    case Menu::OutboxMode:
+      m.detail=tr(Msg::ObMenu); m.body=tr(Msg::ObInfo); break;
+    case Menu::OutboxRetry:
+      m.detail=tr(Msg::ObRetry); m.body=box_->reason; break;
+    case Menu::OutboxDelete:
+      m.detail=tr(Msg::ObDelete); m.body=tr(Msg::ObConfirm);
+      if (box_->confirm) m.detail="! "+m.detail;
+      break;
+#endif
     case Menu::SdLog:
       m.detail = tr(Msg::SdLog);
       m.body = tr(sd_log_ ? Msg::SdLogOn : Msg::SdLogOff);
@@ -678,6 +720,14 @@ void App::settings_item(Menu item, UiModel& m) const {
                                          : std::string(tr(Msg::Language)) + " / " + i18n::english(Msg::Language);
       const std::string name = i18n::info(lang_).name;  // the font draws Latin-1 (#172)
       m.body = tr(Msg::LanguageBody, {lang_auto_ ? tr(Msg::LanguageAuto, {name}) : name});
+      break;
+    }
+    case Menu::Keyboard: {
+      const char* name = hal_.display->extra_layout();
+      m.detail = tr(Msg::Keyboard);
+      m.body = *name ? name : tr(Msg::IndicatorOff);
+      m.body += "\n";
+      m.body += tr(*name ? Msg::KeyboardSwitch : Msg::KeyboardChoose);
       break;
     }
     case Menu::Back:

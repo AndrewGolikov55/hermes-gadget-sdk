@@ -333,3 +333,18 @@ With **auto**, the device takes the language Hermes names when it connects: Herm
 The languages are English (`en`), Spanish (`es`) and German (`de`). A firmware built with the [CJK font](cjk.md) also has Chinese in Simplified characters (`zh`) and Japanese (`ja`); without that font they are not offered, in the menu or by name, and **auto** shows English for them. With **auto**, a Traditional Chinese Hermes (`zh-hant`) shows the Simplified text. The font draws Latin-1 and the Russian alphabet, so translations and Hermes's replies keep their accents, ñ, ¿ and ¡, and Russian replies show in Cyrillic; letters from other alphabets show without their marks, or as `?`. To add a language, see [Translate the device text](development.md#translate-the-device-text).
 
 Incoming confirmation prompts and firmware updates close settings. You cannot open settings during a prompt or update. The USB console also accepts `settings`, `settings close`, and `set brightness 50`.
+
+### Cardputer v1.1 keyboard
+
+Use **Tab** to open Settings, then **Fn+;** or **Fn+.** to select **Extra layout**.
+With the layout off the selected row explains how to add one. Press **Enter**
+until the desired layout appears. The row now shows **Ctrl+Space** to switch
+between English and the selected layout. **Tab** closes Settings.
+
+With **SD outbox** enabled, **Queue 3** on the home screen means three messages
+are waiting for delivery confirmation. The counter disappears when the queue is empty.
+
+The USB `status` command includes an `outbox` object. Check
+`compatible` for the negotiated route, `offered` for the first card prompt,
+`enabled` for the owner's preference and `ready` for available storage.
+`pending` counts mounted items. Neither message bodies nor IDs are included.

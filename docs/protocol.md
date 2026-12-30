@@ -613,3 +613,27 @@ When Wi-Fi can't reach Hermes, the phone app opens the WebSocket for the device 
 - `proto` is a single integer, and a server rejects versions it does not speak.
 - Adding optional fields or new message types does not change the version. Receivers ignore unknown types and fields.
 - Changing the meaning of an existing field does.
+
+## Optional Cardputer outbox v1
+
+The device offers `outbox_v: 1` in hello. A paired adapter running a compatible native
+Hermes producer may opt in with `GADGET_OUTBOX=1`. Welcome echoes the version and a
+32-character opaque lowercase hex `route` tied to this enrollment and profile.
+Clients must hold pending items if either value changes. An enrollment is independent
+of the current agent turn and WebSocket connection.
+
+For negotiated text and audio.end include `outbox_v`, `route`, a random 128-bit hex
+`id`, `kind` (text or pcm16), byte `size` and lowercase hex `sha256`. Text hashes its
+exact UTF-8. Audio hashes the canonical 44-byte PCM WAV header followed by the exact
+mono 16 kHz signed 16-bit samples. Its size excludes the header. Audio.start includes
+version, route and id. Use `resent: 1` for deferred audio. Audio.end includes `frames`
+and follows successful local commit. Gaps, overflow, cancellation or a mismatched end
+never authorize a turn. Commands, interpreter and actions retain legacy behavior.
+
+The client sends one item at a time. An outbox.status query contains the same claim
+without content. Outbox responses use type `outbox.receipt`, echo every claim field,
+and add `verdict`. Only `accepted` allows retirement. Only an explicit precommit
+`retry` permits automatic body replay. With `unknown`, `conflict` or `blocked`, keep
+the head for a status recheck or confirmed local deletion. A lost response triggers
+status queries only. Live-turn consumption, including clarify and steer, can look
+identical to a dropped message in Hermes 1.1.2. This deliberately holds the queue.

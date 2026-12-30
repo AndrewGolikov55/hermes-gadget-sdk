@@ -67,7 +67,12 @@ from gateway.platforms.base import (
 )
 from gateway.platforms.event import MessageEvent, MessageType
 
+from . import receipts
 from . import audio as gaudio
+try:  # Optional local transcription extension, not a dependency of the public SDK.
+    from . import live_stt as outbox_stt
+except ImportError:
+    outbox_stt = None
 from . import botchat, compat, dashboard, imaging, interpret, live, ota, runtime, stt, textfmt
 from . import diag as gdiag
 from .desk import Desk
@@ -286,6 +291,7 @@ class GadgetAdapter(BasePlatformAdapter, HubDelegate):
 
     def __init__(self, config: PlatformConfig):
         super().__init__(config=config, platform=Platform(PLATFORM_NAME))
+        self._outbox_active = {}
         gdiag.keep_host_log()  # the hub's side of a diagnostics report (desk "diag" requests)
         extra = config.extra or {}
         self._host = str(extra.get("host") or "0.0.0.0")
@@ -412,6 +418,8 @@ class GadgetAdapter(BasePlatformAdapter, HubDelegate):
 
     def on_recording_start(self, session: DeviceSession, rate: int, direct: bool) -> None:
         conversation = self._live_of(session)
+        if outbox_stt is not None and session._upload and not self._live_allowed(session):
+            outbox_stt.begin(session, session._upload, {"resent": session._upload.resent})
         if not direct or not self._live_allowed(session):
             if conversation is not None:
                 self._live_drop(session.device_id, "not for this recording")
@@ -425,10 +433,14 @@ class GadgetAdapter(BasePlatformAdapter, HubDelegate):
         return live.Conversation(session, self._live_config, self)
 
     def on_recording_audio(self, session: DeviceSession, pcm: bytes) -> None:
+        if outbox_stt is not None and session._upload:
+            outbox_stt.feed(session, session._upload)
         if (conversation := self._live_of(session)) is not None:
             conversation.feed(pcm)
 
     def on_recording_drop(self, session: DeviceSession) -> None:
+        if outbox_stt is not None:
+            outbox_stt.cancel(session)
         if (conversation := self._live_of(session)) is not None:
             conversation.drop()
 
@@ -1845,6 +1857,63 @@ class GadgetAdapter(BasePlatformAdapter, HubDelegate):
             raise RuntimeError(result.get("error") or "speech-to-text failed")
         return str(result.get("transcript") or "").strip()
 
+    def outbox_route(self, session):
+        return receipts.route_for(self, session)
+
+    async def outbox_begin(self, session, upload, msg):
+        if outbox_stt is None or session.device_id in self._outbox_active:
+            return
+        # The digest is unknown until audio.end. Any existing row for the
+        # scoped ID, including a conflict, rules out starting paid live STT.
+        probe = receipts.Claim(upload.route, upload.id, "pcm16", 0, "")
+        try:
+            prior = await receipts._check(session, probe)
+        except Exception:
+            return  # file transcription can still run after confirmed admission
+        if (prior is None and upload is session._upload and receipts.authorized(self, session, probe)
+                and session.device_id not in self._outbox_active):
+            outbox_stt.begin(session, upload, msg)
+
+    def outbox_feed(self, session, upload):
+        if outbox_stt is not None:
+            outbox_stt.feed(session, upload)
+
+    async def deliver(self, session, claim, payload: bytes, *, upload=None):
+        """Only negotiated traffic has stable IDs. Keep a single in-flight admission per device."""
+        device = session.device_id
+        if device in self._outbox_active:
+            active, task = self._outbox_active[device]
+            if active != claim:
+                return "conflict" if active.id == claim.id else "blocked"
+            await asyncio.shield(task)
+            return await receipts.lookup(session, claim)
+        task = asyncio.get_running_loop().create_future()
+        self._outbox_active[device] = claim, task
+        try:
+            prior = await receipts._check(session, claim)
+            if prior is not None:
+                return prior
+            if claim.kind == "text":
+                event = self._event(session, claim.id, payload.decode(), message_type=MessageType.TEXT)
+            else:
+                path = await cache_audio_from_bytes_async(payload, ".wav")
+                if outbox_stt is not None and upload is not None and not upload.resent:
+                    clip = outbox_stt.options(session, upload).get("live_clip")
+                    if clip is not None:
+                        text = await clip.result()
+                        if text and not clip.cancelled:
+                            from gateway.run_inbound_transcription import remember_gate_transcript
+                            remember_gate_transcript(path, text)
+                if self._stt_language:
+                    runtime.note_clip(path, self._stt_language)
+                event = self._event(session, claim.id, "", message_type=MessageType.VOICE,
+                                    media_urls=[path], media_types=["audio/wav"])
+            event.message_id = claim.request_id
+            return await receipts.admit(self, session, event, claim)
+        finally:
+            self._outbox_active.pop(device, None)
+            task.set_result(None)
+
     async def on_text(self, session: DeviceSession, msg_id: str, text: str) -> None:
         self._new_requested.pop(session.device_id, None)  # see AUTO_CONFIRM_NEW_S
         if await self._interpret_content(session, msg_id, text=text, marked=False):
@@ -1852,16 +1921,18 @@ class GadgetAdapter(BasePlatformAdapter, HubDelegate):
         await self._live_interrupt(session)
         await self._forward(session, self._event(session, msg_id, text, message_type=MessageType.TEXT))
 
-    async def on_utterance(self, session: DeviceSession, msg_id: str, wav: bytes, seconds: float) -> None:
+    async def on_utterance(self, session: DeviceSession, msg_id: str, wav: bytes, seconds: float, *, live_clip=None) -> None:
         if await self._interpret_content(session, msg_id, wav=wav, marked=False):
             return
         if await self._live_utterance(session, msg_id, wav, seconds):
             return
-        await self._forward_utterance(session, msg_id, wav, seconds)
+        await self._forward_utterance(session, msg_id, wav, seconds, live_clip=live_clip)
 
-    async def _forward_utterance(self, session: DeviceSession, msg_id: str, wav: bytes, seconds: float) -> None:
+    async def _forward_utterance(self, session: DeviceSession, msg_id: str, wav: bytes, seconds: float, *, live_clip=None) -> None:
         """Cache a finished recording and hand it to Hermes as a voice message, noting its STT language."""
         path = await cache_audio_from_bytes_async(wav, ".wav")
+        if live_clip is not None and not await outbox_stt.prepare(session, live_clip, msg_id, wav, path):
+            return
         if self._stt_language:
             runtime.note_clip(path, self._stt_language)
         logger.debug("[%s] %.1fs utterance from %s -> %s", self.name, seconds, session.device_id, path)

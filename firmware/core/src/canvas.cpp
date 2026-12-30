@@ -55,6 +55,7 @@ int fallback_scale(const ui_font::Face& face) {
 }
 
 int glyph_advance(const ui_font::Face& face, char32_t cp) {
+  if (face.mono_scale) return font::columns(cp) * font::kCellWidth * face.mono_scale;
   ui_font::Glyph g;
   if (ui_font::find(face, cp, g)) return g.x_adv;
   const int fs = fallback_scale(face);
@@ -317,6 +318,7 @@ int Canvas::line_height(int scale) { return font::kCellHeight * scale; }
 
 int Canvas::text_ui(int x, int y, std::string_view s, UiFont f, uint16_t color) {
   const ui_font::Face& face = ui_font::face(f);
+  if (face.mono_scale) return text(x, y, s, face.mono_scale, color);
   const int fs = fallback_scale(face);
   int win0 = 0, win1 = 0;
   const bool empty_win = row_window(win0, win1);

@@ -325,7 +325,9 @@ class SpiDisplay final : public hg::Display {
 
 // I2S MEMS microphone: a reader task posts 20 ms PCM16 chunks while capturing.
 class I2sMic final : public hg::AudioIn {
+  std::atomic<bool> capture_gap_{false};
  public:
+  bool capture_gap() const override { return capture_gap_; }
   bool begin(const I2sMicConfig& cfg);
   bool start(uint32_t sample_rate) override;
   void stop() override;
@@ -367,6 +369,9 @@ class I2sSpeaker final : public hg::AudioOut {
   StreamBufferHandle_t buffer_ = nullptr;
   size_t capacity_ = 0;
   std::atomic<uint32_t> rate_{16000};
+#if CONFIG_HG_BOARD_CARDPUTER_V11
+  std::atomic<bool> enabled_{false};
+#endif
   std::atomic<bool> open_{false};
   std::atomic<bool> draining_{false};
   std::atomic<bool> flush_{false};
