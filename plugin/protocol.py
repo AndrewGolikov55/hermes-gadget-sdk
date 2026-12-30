@@ -93,6 +93,10 @@ def parse_claim(msg: dict):
     kind, size = msg.get("kind"), msg.get("size")
     if type(msg.get("outbox_v")) is not int or msg["outbox_v"] != 1 or type(size) is not int or size < 1:
         raise ValueError("version/size")
-    if not (kind == "text" and size <= 1024 or kind == "pcm16" and size <= 1920000 and size % 2 == 0):
+    extended = msg.get("long_voice", 0)
+    if type(extended) is not int or extended not in (0, 1) or (extended and kind != "pcm16"):
+        raise ValueError("long_voice")
+    limit = 2_000_000_000 if extended else 1920000
+    if not (kind == "text" and size <= 1024 or kind == "pcm16" and size <= limit and size % 2 == 0):
         raise ValueError("kind/size")
-    return Claim(hex_field("route", 32), hex_field("id", 32), kind, size, hex_field("sha256", 64))
+    return Claim(hex_field("route", 32), hex_field("id", 32), kind, size, hex_field("sha256", 64), extended)

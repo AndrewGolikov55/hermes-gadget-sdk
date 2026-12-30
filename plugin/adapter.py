@@ -1857,6 +1857,10 @@ class GadgetAdapter(BasePlatformAdapter, HubDelegate):
             raise RuntimeError(result.get("error") or "speech-to-text failed")
         return str(result.get("transcript") or "").strip()
 
+    def outbox_pending(self, session, claim):
+        active = self._outbox_active.get(session.device_id)
+        return active is not None and active[0] == claim
+
     def outbox_route(self, session):
         return receipts.route_for(self, session)
 
@@ -1878,7 +1882,7 @@ class GadgetAdapter(BasePlatformAdapter, HubDelegate):
         if outbox_stt is not None:
             outbox_stt.feed(session, upload)
 
-    async def deliver(self, session, claim, payload: bytes, *, upload=None):
+    async def deliver(self, session, claim, payload, *, upload=None):
         """Only negotiated traffic has stable IDs. Keep a single in-flight admission per device."""
         device = session.device_id
         if device in self._outbox_active:
@@ -1896,18 +1900,30 @@ class GadgetAdapter(BasePlatformAdapter, HubDelegate):
             if claim.kind == "text":
                 event = self._event(session, claim.id, payload.decode(), message_type=MessageType.TEXT)
             else:
-                path = await cache_audio_from_bytes_async(payload, ".wav")
+                mime = "audio/wav"
+                if claim.long_voice:
+                    from gateway.platforms.base import get_audio_cache_dir, get_inbound_media_max_bytes
+                    import subprocess
+                    try:
+                        target, mime = await asyncio.to_thread(
+                            payload.publish, get_audio_cache_dir(), self._store.path.parent,
+                            claim, get_inbound_media_max_bytes())
+                    except (OSError, ValueError, subprocess.SubprocessError):
+                        return "blocked"
+                    path = str(target)
+                else:
+                    path = await cache_audio_from_bytes_async(payload, ".wav")
                 if outbox_stt is not None and upload is not None and not upload.resent:
                     clip = outbox_stt.options(session, upload).get("live_clip")
                     if clip is not None:
                         text = await clip.result()
                         if text and not clip.cancelled:
                             from gateway.run_inbound_transcription import remember_gate_transcript
-                            remember_gate_transcript(path, text)
+                            await asyncio.to_thread(remember_gate_transcript, path, text)
                 if self._stt_language:
                     runtime.note_clip(path, self._stt_language)
                 event = self._event(session, claim.id, "", message_type=MessageType.VOICE,
-                                    media_urls=[path], media_types=["audio/wav"])
+                                    media_urls=[path], media_types=[mime])
             event.message_id = claim.request_id
             return await receipts.admit(self, session, event, claim)
         finally:

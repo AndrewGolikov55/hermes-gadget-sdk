@@ -21,7 +21,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
-from . import audio, opus, protocol, timing
+from . import audio, opus, protocol, timing, long_voice
 from .face import ColourFace, ProfileFace
 from .store import DeviceStore
 
@@ -65,6 +65,9 @@ class HubDelegate:
 
     def outbox_feed(self, session, upload):
         pass
+
+    def outbox_pending(self, session, claim):
+        return False
 
     def outbox_route(self, session):
         return ""
@@ -200,7 +203,7 @@ class _Upload:
     stream: int
     rate: int
     started: float
-    pcm: bytearray = field(default_factory=bytearray)
+    pcm: bytearray | long_voice.Recording = field(default_factory=bytearray)
     next_seq: int = 0
     gaps: int = 0
     truncated: bool = False
@@ -406,6 +409,7 @@ class DeviceSession:
         # doesn't counts as always lit, so nothing is held back for it.
         self.display_sleeping: bool = hello.get("display_sleeping") is True
         self.outbox_route = ""
+        self.long_voice = False
         self.paired = False
         self._pairing_revision = 0
         self.unpaired_reason: str | None = None  # why no pairing code can let it in, as last sent
@@ -1129,6 +1133,8 @@ class DeviceSession:
 
     def _shutdown(self) -> None:
         self.closed = True
+        if self._upload and isinstance(self._upload.pcm, long_voice.Recording):
+            self._upload.pcm.close()
         if getattr(self, "_live_clip", None) is not None:
             self.hub.delegate.on_recording_drop(self)
         if self._face_task:
@@ -1488,7 +1494,11 @@ class DeviceHub:
         if type(hello.get("outbox_v")) is int and hello["outbox_v"] == 1 and session.paired:
             session.outbox_route = self.delegate.outbox_route(session)
             if session.outbox_route:
-                return {"route": session.outbox_route, "outbox_v": 1}
+                result = {"route": session.outbox_route, "outbox_v": 1}
+                session.long_voice = type(hello.get("long_voice")) is int and hello["long_voice"] == 1
+                if session.long_voice:
+                    result["long_voice"] = 1
+                return result
         return {}
 
     async def _outbox(self, session, msg, payload=None, upload=None):
@@ -1499,11 +1509,22 @@ class DeviceHub:
         except ValueError:
             return
         verdict = "blocked"
-        if (session.paired and session.current() and claim.route == session.outbox_route
+        if (session.paired and session.current() and (not claim.long_voice or session.long_voice)
+                and claim.route == session.outbox_route
                 and claim.route == self.delegate.outbox_route(session)):
             try:
                 if payload is None:
+                    # Transcoding can outlast a status interval. Let the original
+                    # admission reply or the next status poll settle the claim.
+                    if claim.long_voice and self.delegate.outbox_pending(session, claim):
+                        return
                     verdict = await receipts.lookup(session, claim)
+                elif claim.long_voice:
+                    if (isinstance(payload, long_voice.Recording) and payload.digest == claim.sha256
+                            and len(payload) == claim.size):
+                        verdict = await self.delegate.deliver(session, claim, payload, upload=upload)
+                    else:
+                        verdict = "conflict"
                 elif hashlib.sha256(payload).hexdigest() != claim.sha256:
                     verdict = "conflict"
                 elif upload is not None or claim.kind == "text":
@@ -1516,7 +1537,10 @@ class DeviceHub:
             if clip is not None and clip.upload is upload:
                 self.delegate.on_recording_drop(session)
         if session.current():
-            await session.send_json(protocol.message("outbox.receipt", **asdict(claim), outbox_v=1, verdict=verdict))
+            fields = asdict(claim)
+            if not claim.long_voice:
+                fields.pop("long_voice")
+            await session.send_json(protocol.message("outbox.receipt", **fields, outbox_v=1, verdict=verdict))
 
     async def _h_status_query(self, session, msg):
         await self._outbox(session, msg)
@@ -1541,9 +1565,15 @@ class DeviceHub:
 
     async def _h_audio_start(self, session: DeviceSession, msg: dict) -> None:
         if session._upload is not None:
+            if isinstance(session._upload.pcm, long_voice.Recording):
+                session._upload.pcm.close()
             self.delegate.on_recording_drop(session)
             session._upload = None
         route = ""
+        extended = msg.get("long_voice")
+        if "long_voice" in msg and (not session.long_voice or type(extended) is not int or extended != 1
+                                    or "outbox_v" not in msg):
+            return
         if "outbox_v" in msg or "route" in msg:
             route = session.outbox_route
             if (not route or msg.get("route") != route or msg.get("outbox_v") != 1
@@ -1573,6 +1603,12 @@ class DeviceHub:
         session._upload = _Upload(
             id=str(msg.get("id") or ""), stream=int(msg.get("stream") or 0), rate=rate, started=time.monotonic(),
             decoder=decoder, interpret=msg.get("interpret") is True, route=route)
+        if extended:
+            try:
+                session._upload.pcm = long_voice.Recording(self.store.path.parent)
+            except OSError:
+                session._upload = None
+                return
         _note(session, state="listening", heard="", reply="", status="")
         resent = msg.get("resent")
         if isinstance(resent, int) and resent > 0:
@@ -1593,6 +1629,16 @@ class DeviceHub:
             return
         if frame.seq != up.next_seq & 0xFFFF:
             up.gaps += 1
+        if isinstance(up.pcm, long_voice.Recording):
+            up.next_seq += 1
+            if not up.truncated and not up.gaps:
+                try:
+                    up.pcm.append(frame.payload)
+                    if not up.resent:
+                        self.delegate.outbox_feed(session, up)
+                except (OSError, ValueError):
+                    up.truncated = True
+            return
         up.next_seq = frame.seq + 1
         limit = int(self.max_utterance_s * up.rate * 2)
         room = limit - len(up.pcm)
@@ -1615,17 +1661,30 @@ class DeviceHub:
         else:
             self.delegate.on_recording_audio(session, payload[:room])
 
+    async def _finish_long(self, session, msg, up):
+        try:
+            await self._outbox(session, msg, up.pcm, up)
+        finally:
+            up.pcm.close()
+
     async def _h_audio_end(self, session: DeviceSession, msg: dict) -> None:
         up = session._upload
         session._upload = None
         if (up and up.route) or "outbox_v" in msg or "route" in msg:
-            if (up and up.route and up.route == msg.get("route") and msg.get("outbox_v") == 1
+            extended = up and isinstance(up.pcm, long_voice.Recording)
+            if (up and up.route and up.route == msg.get("route")
+                    and (msg.get("long_voice") == 1 if extended else "long_voice" not in msg) and msg.get("outbox_v") == 1
                     and msg.get("id") == up.id and msg.get("stream") == up.stream
                     and msg.get("kind") == "pcm16" and msg.get("frames") == up.next_seq
                     and not up.gaps and not up.truncated and up.pcm and len(up.pcm) == msg.get("size")):
-                wav = audio.wav_bytes(bytes(up.pcm), up.rate)
-                session.spawn(self._outbox(session, msg, wav, up))
+                if extended:
+                    session.spawn(self._finish_long(session, msg, up))
+                else:
+                    wav = audio.wav_bytes(bytes(up.pcm), up.rate)
+                    session.spawn(self._outbox(session, msg, wav, up))
             else:
+                if extended:
+                    up.pcm.close()
                 self.delegate.on_recording_drop(session)
             return
         if up is not None and int(msg.get("stream") or 0) != up.stream:
@@ -1652,6 +1711,8 @@ class DeviceHub:
         session.spawn(handler(session, up.id, wav, seconds, **options))
 
     async def _h_audio_cancel(self, session: DeviceSession, msg: dict) -> None:
+        if session._upload and isinstance(session._upload.pcm, long_voice.Recording):
+            session._upload.pcm.close()
         session._upload = None
         self.delegate.on_recording_drop(session)
         _note(session, state="ready")

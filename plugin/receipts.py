@@ -44,6 +44,7 @@ class Claim:
     kind: str
     size: int
     sha256: str
+    long_voice: int = 0
 
     @property
     def request_id(self):
@@ -76,7 +77,7 @@ def authorized(adapter, session, claim):
     return bool(claim.route and session.outbox_route == claim.route == route_for(adapter, session))
 
 
-def _evidence(authority, principal, claim):
+def _evidence(authority, principal, claim, directory=None):
     from gateway.platforms.api_server_store import authority_store
     from gateway.session_ingress_media import restore_native_media
     rows = authority_store(authority).admissions.match(
@@ -98,9 +99,15 @@ def _evidence(authority, principal, claim):
         if classify(rows, "text", data) != "accepted":
             return "conflict"
         return "accepted" if (len(data), hashlib.sha256(data).hexdigest()) == (claim.size, claim.sha256) else "conflict"
+    expected = (claim.size + 44, claim.sha256)
+    if claim.long_voice:
+        from .long_voice import evidence
+        expected = evidence(directory, claim)
+        if not expected:
+            return "unknown"
     media = envelope.get("media") or []
     if (len(media) != 1 or envelope.get("message_type") != "voice" or payload.get("text") != ""
-            or (media[0]["size"], media[0]["sha256"]) != (claim.size + 44, claim.sha256)):
+            or (media[0]["size"], media[0]["sha256"]) != expected):
         return "conflict"
     if row.status != "terminal":
         restore_native_media(media)
@@ -119,7 +126,7 @@ async def _check(session, claim):
     async with producer_scope(adapter, probe) as authority:
         payload = await prepare_native(authority.runner, probe)
         principal = _principal(restore_native_source(payload))
-        result = await asyncio.to_thread(_evidence, authority, principal, claim)
+        result = await asyncio.to_thread(_evidence, authority, principal, claim, adapter._store.path.parent)
     return result if authorized(adapter, session, claim) else "blocked"
 
 

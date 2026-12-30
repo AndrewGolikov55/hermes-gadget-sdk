@@ -40,7 +40,12 @@ def test_restart_and_rotation(tmp_path):
 
 async def _probe(mode):
     from hermes_fixtures import _Ctx
-    import hermes_gadget_plugin
+    # An editable install may point at a sibling worktree even in isolated mode.
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("hermes_gadget_plugin", ROOT / "plugin/__init__.py")
+    hermes_gadget_plugin = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = hermes_gadget_plugin
+    spec.loader.exec_module(hermes_gadget_plugin)
     assert Path(hermes_gadget_plugin.__file__).resolve().parent == ROOT / "plugin"
     hermes_gadget_plugin.register(_Ctx())
     from approval import clarify_gateway
@@ -111,8 +116,12 @@ async def _probe(mode):
 
     key = runner._session_key_for_source(event("key").source)
     wav = wav_bytes(b"\x10\x00" * 16000, 16000)
+    from hermes_gadget_plugin.long_voice import Recording
+    extended = Claim(session.outbox_route, claim("extended", b"").id, "pcm16",
+                     len(wav)-44, hashlib.sha256(wav[44:]).hexdigest(), 1)
     try:
         if mode == "restart":
+            assert await lookup(session, extended) == "accepted"
             e = event("voice")
             # Same authorized transport, fresh process and a different internal session.
             rotated = runner.session_store.reset_session(key)
@@ -169,6 +178,22 @@ async def _probe(mode):
         live_rows = rows(event("live"))
         assert len(live_rows) == 1
         assert _take_gate_transcript(live_rows[0].payload["native_text_v1"]["media"][0]["path"]) == "streamed"
+
+        pcm = Recording(adapter._store.path.parent)
+        for offset in range(44, len(wav), 1280):
+            pcm.append(wav[offset:offset+1280])
+        try:
+            import shutil
+            # Force conversion with a tiny synthetic clip when FFmpeg is available.
+            limit = 24000 if shutil.which("ffmpeg") else 128 << 20
+            with patch("gateway.platforms.base.get_inbound_media_max_bytes", return_value=limit):
+                for _ in range(2):
+                    assert await adapter.deliver(session, extended, pcm) == "accepted"
+            stored = rows(event("extended"))
+            assert len(stored) == 1
+            assert stored[0].payload["native_text_v1"]["media"][0]["size"] <= limit
+        finally:
+            pcm.close()
 
         async def observe(label, body="1"):
             notifications.clear()
