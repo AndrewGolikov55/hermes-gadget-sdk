@@ -25,6 +25,11 @@ def configure(port, ssid, proxy):
     port.reset_input_buffer()
     port.write(b"proxy\r")
     wait_for(port, b"@proxy ready")
+    # The device acknowledges each full block outside the echoing REPL.
+    while len(payload) >= 96:
+        port.write(payload[:96])
+        wait_for(port, b"@proxy more")
+        payload = payload[96:]
     port.write(payload + b"\r")
     wait_for(port, b"@ok proxy")
 

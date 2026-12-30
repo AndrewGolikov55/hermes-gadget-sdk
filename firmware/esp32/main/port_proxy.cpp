@@ -6,11 +6,57 @@
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "lwip/sockets.h"
+#include "lwip/netdb.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 namespace hgp {
 namespace {
 ProxyConnection& get(esp_transport_handle_t t) {
   return *static_cast<ProxyConnection*>(esp_transport_get_context_data(t));
+}
+
+// getaddrinfo is not covered by ESP-TLS's TCP timeout. One worker slot
+// bounds memory, and a late result cannot be reused by the next network.
+struct Lookup {
+  enum State { Idle, Running, Complete, Abandoned };
+  std::atomic<State> state{Idle};
+  char host[97]{};
+  char ip[16]{};
+} lookup;
+
+void resolve(void*) {
+  addrinfo hints{};
+  hints.ai_family = AF_INET;
+  hints.ai_socktype = SOCK_STREAM;
+  addrinfo* reply = nullptr;
+  if (!getaddrinfo(lookup.host, nullptr, &hints, &reply) && reply && reply->ai_addr) {
+    auto* addr = reinterpret_cast<sockaddr_in*>(reply->ai_addr);
+    inet_ntop(AF_INET, &addr->sin_addr, lookup.ip, sizeof(lookup.ip));
+  }
+  if (reply) freeaddrinfo(reply);
+  auto state = Lookup::Running;
+  if (!lookup.state.compare_exchange_strong(state, Lookup::Complete)) lookup.state = Lookup::Idle;
+  vTaskDelete(nullptr);
+}
+
+esp_err_t resolve_proxy(const char* host, char (&ip)[16], const std::atomic<bool>& cancelled) {
+  auto state = Lookup::Idle;
+  if (!lookup.state.compare_exchange_strong(state, Lookup::Running)) return ESP_ERR_INVALID_STATE;
+  std::strcpy(lookup.host, host);  // validated to fit WifiProxy::host
+  lookup.ip[0] = 0;
+  if (xTaskCreate(resolve, "hg-proxy-dns", 4096, nullptr, 2, nullptr) != pdPASS) {
+    lookup.state = Lookup::Idle;
+    return ESP_ERR_NO_MEM;
+  }
+  const auto until = esp_timer_get_time() + 2000000;
+  while (lookup.state == Lookup::Running && !cancelled && esp_timer_get_time() < until)
+    vTaskDelay(1);
+  state = Lookup::Running;
+  if (lookup.state.compare_exchange_strong(state, Lookup::Abandoned)) return ESP_ERR_ESP_TLS_CONNECTION_TIMEOUT;
+  std::memcpy(ip, lookup.ip, sizeof(ip));
+  lookup.state = Lookup::Idle;
+  return ip[0] ? ESP_OK : ESP_ERR_ESP_TLS_CANNOT_RESOLVE_HOSTNAME;
 }
 
 int ready(int fd, bool write, int ms) {
@@ -61,14 +107,26 @@ int ProxyConnection::connect(const char* host, int port, int timeout) {
   const char* addr = profile.host[0] ? profile.host : gateway.c_str();
   esp_tls_error_handle_t error = nullptr;
   esp_tls_get_error_handle(tls,&error);
-  stage = "Proxy TCP";
-  deadline = esp_timer_get_time() + cfg.timeout_ms * 1000LL;
-  const auto err = *addr ? esp_tls_plain_tcp_connect(addr,std::strlen(addr),profile.port,&cfg,error,&fd)
-                         : ESP_ERR_ESP_TLS_CANNOT_RESOLVE_HOSTNAME;
+  char resolved[16]{};
+  in_addr numeric{};
+  esp_err_t err = *addr ? ESP_OK : ESP_ERR_ESP_TLS_CANNOT_RESOLVE_HOSTNAME;
+  if (*addr && inet_pton(AF_INET, addr, &numeric) != 1) {
+    stage = "Proxy DNS";
+    err = resolve_proxy(addr, resolved, cancelled);
+    addr = resolved;
+  }
+  if (cancelled) return -1;
+  if (err == ESP_OK) {
+    stage = "Proxy TCP";
+    deadline = esp_timer_get_time() + cfg.timeout_ms * 1000LL;
+    err = esp_tls_plain_tcp_connect(addr,std::strlen(addr),profile.port,&cfg,error,&fd);
+  }
   if (err != ESP_OK) {
     const bool unreachable = err == ESP_ERR_ESP_TLS_CANNOT_RESOLVE_HOSTNAME ||
         err == ESP_ERR_ESP_TLS_FAILED_CONNECT_TO_HOST || err == ESP_ERR_ESP_TLS_CONNECTION_TIMEOUT;
-    if (!profile.direct || !unreachable || cancelled) return fail(*addr ? "Proxy offline" : "No gateway");
+    if (!profile.direct || !unreachable || cancelled) return fail(
+        !profile.host[0] && gateway.empty() ? "No gateway" :
+        !*addr ? "Proxy DNS failed" : "Proxy offline");
     direct = true;
   } else {
     // ESP-TLS owns fd from here on. Resume at CONNECTING to perform the

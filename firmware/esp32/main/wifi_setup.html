@@ -29,7 +29,7 @@ button:disabled{opacity:.55;cursor:wait}small{display:block;color:#bac3cc}
 <select id="proxy"><option value="">Keep existing (new network: off)</option><option value="off">Off</option><option value="http">HTTP CONNECT</option><option value="socks5">SOCKS5</option></select>
 <div id="pfields" hidden>
 <label class="check"><input id="pgw" type="checkbox">Use Wi-Fi gateway</label>
-<label id="phostlabel">Proxy IP or hostname<input id="phost" maxlength="96" autocomplete="off" required></label>
+<label id="phostlabel">Proxy IP or hostname<input id="phost" pattern="[A-Za-z0-9.\-]+" maxlength="96" autocomplete="off" required></label>
 <label>Proxy port<input id="pport" type="number" inputmode="numeric" min="1" max="65535" required></label>
 <label class="check"><input id="pauth" type="checkbox">Use username and password</label>
 <div id="pcreds" hidden>
@@ -83,7 +83,7 @@ function proxyData() {
   if (field("px").hidden || !proxy.value) return {};
   const p = {type:proxy.value};
   if (p.type !== "off") {
-    p.host = gw.checked ? "" : field("phost").value.trim();
+    p.host = gw.checked ? "" : field("phost").value;
     p.port = Number(field("pport").value);
     p.direct = field("pdirect").checked;
     if (auth.checked) {p.user = field("puser").value; p.pass = field("ppass").value;}

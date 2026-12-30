@@ -45,9 +45,15 @@ int run(int argc, char** argv) {
     std::printf("@proxy ready\n");
     std::fflush(stdout);
     line = "proxy-json ";
+    const size_t prefix = line.size();
     int c;
     while ((c = std::getchar()) != EOF && c != '\n' && c != '\r') {
       if (line.size() < 2070) line.push_back(static_cast<char>(c));
+      // Pace the host below the USB serial driver's 256-byte RX buffer.
+      if ((line.size() - prefix) % 96 == 0) {
+        std::printf("@proxy more\n");
+        std::fflush(stdout);
+      }
     }
     if (c == EOF || line.size() >= 2070) {
       std::printf("@error invalid proxy input\n");

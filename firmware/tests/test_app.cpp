@@ -13349,3 +13349,33 @@ TEST("proxy: USB only, pinned gateway, no password in status or wifi list") {
   CHECK(r.app.console("status").find("secret-test") == std::string::npos);
   CHECK(r.fake.kv["wifi_nets"].find("192.0.2.1") != std::string::npos);
 }
+
+TEST("proxy: diagnostics show the chosen path and wait for Hermes welcome") {
+  Rig r;
+  r.app.proxy_status = [] { return std::string("SOCKS5 WebSocket"); };
+  r.app.begin();
+  CHECK_EQ(r.app.route_summary(),std::string("Wi-Fi offline"));
+  r.app.on_network(true,"test-wifi");
+  r.advance(1000);
+  CHECK_EQ(r.app.route_summary(),std::string("SOCKS5 WebSocket"));
+  r.app.on_transport_open();
+  CHECK_EQ(r.app.route_summary(),std::string("SOCKS5 / Hermes auth"));
+  r.server(R"({"type":"challenge","nonce":"bm9uY2U=","enrolled":false})");
+  r.server(R"({"type":"welcome","session":"s1","heartbeat_s":20,"paired":true})");
+  CHECK_EQ(r.app.route_summary(),std::string("SOCKS5 / Hermes online"));
+  r.app.on_network(false,"test");
+  CHECK_EQ(r.app.route_summary(),std::string("Wi-Fi offline"));
+}
+
+TEST("proxy: USB updates only the profile list even with unwritable legacy mirror") {
+  Rig r("wss://example.org/gadget");
+  r.fake.kv = {{"wifi_ssid","phone"},{"wifi_pass","testwifi"}};
+  r.app.begin();
+  r.fake.fail_key = "wifi_ssid";
+  CHECK_EQ(r.app.console(R"(proxy-json {"ssid":"phone","proxy":{"type":"http","host":"test","port":8000}})",true),
+           std::string("@ok proxy"));
+  const auto saved = r.fake.kv;
+  r.fake.fail_key = "wifi_nets";
+  CHECK(r.app.console(R"(proxy-json {"ssid":"phone","proxy":{"type":"off"}})",true).find("@error") == 0);
+  CHECK(r.fake.kv == saved);
+}

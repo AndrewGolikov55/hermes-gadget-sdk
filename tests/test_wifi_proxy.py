@@ -120,3 +120,11 @@ def test_tunnel_tls(tunnel_lab, mode, auth, valid):
             with pytest.raises(ssl.SSLCertVerificationError):
                 client.wrap_socket(sock, server_hostname="wrong.test")
         pending.result(timeout=6)
+
+
+def test_usb_large_profile_waits_for_chunk_ack():
+    port = Port(b"@proxy ready", b"@proxy more", b"@proxy more", b"@proxy more", b"@ok proxy")
+    configure(port, "a" * 32, {"host": "x" * 96, "user": "u" * 40, "pass": "p" * 64})
+    assert len(port.sent) > 2
+    assert all(len(data) <= 96 for data in port.sent[1:])
+    assert json.loads(b"".join(port.sent[1:]))["ssid"] == "a" * 32

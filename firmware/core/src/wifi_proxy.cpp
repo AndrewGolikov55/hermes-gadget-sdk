@@ -5,6 +5,20 @@
 namespace hg {
 bool proxy_host(std::string_view s) {
   if (s.empty() || s.size() > 253 || s.back() == '-' || s.back() == '.') return false;
+  if (s.find_first_not_of("0123456789.") == std::string_view::npos) {
+    unsigned value = 0, digits = 0, dots = 0;
+    for (char c : s) {
+      if (c == '.') {
+        if (!digits || ++dots > 3) return false;
+        digits = value = 0;
+      } else {
+        if (digits && !value) return false;  // ambiguous octal form
+        value = value * 10 + c - '0';
+        if (++digits > 3 || value > 255) return false;
+      }
+    }
+    return dots == 3 && digits;
+  }
   unsigned label = 0;
   char last = 0;
   for (char c : s) {
@@ -36,6 +50,8 @@ bool parse_proxy(const json::Value& v, WifiProxy& p, bool stored) {
   if (type == "http") p.type = WifiProxy::Http;
   else if (type == "socks5") p.type = WifiProxy::Socks;
   else return false;
+  // A misspelled authentication field must never silently select anonymous access.
+  if (v.size() != 3u + v.has("direct") + v.has("user") + v.has("pass") + v.has("pin")) return false;
   const double port = v["port"].as_number();
   if (!(port >= 1 && port <= 65535) || port != static_cast<int>(port)) return false;
   p.port = static_cast<uint16_t>(port);

@@ -3857,7 +3857,7 @@ std::string App::console(std::string_view raw, bool usb, uint32_t phone_generati
     }
     auto networks = WifiNetworks::load(*hal_.storage);
     if (!networks.set_proxy(ssid, p)) return "@error check saved Wi-Fi and current gateway";
-    if (!networks.save(*hal_.storage)) return "@error saving proxy";
+    if (!networks.save_proxy(*hal_.storage)) return "@error saving proxy";
     if (on_setting_changed) on_setting_changed("wifi_nets");
     if (active) console("reconnect");
     return "@ok proxy";
