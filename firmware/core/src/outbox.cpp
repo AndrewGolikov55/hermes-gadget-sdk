@@ -70,6 +70,19 @@ bool Outbox::recover(const Route& r, uint64_t watermark) {
   binding_=hash.finish();
   card_=sd_.identity();
   if (r.token.size()!=32 || r.server.empty() || !inventory()) return false;
+  if (pending_) {
+    // FAT rename may publish a second directory entry before retiring the
+    // first. Never truncate or unlink potentially shared clusters.
+    if (!sd_.scan()) return false;
+    char entry[OutboxStore::kName];
+    const auto name=file(pending_,'R');
+    for (;;) {
+      auto step=sd_.next(entry);
+      if (step==OutboxStore::Next::End) break;
+      if (step==OutboxStore::Next::Error ||
+          (strlen(entry)==18 && !strncmp(name.c_str(),entry,17) && entry[17]!='R')) return false;
+    }
+  }
   if (first_ && !verify(first_,attempted_?'A':'Q',nullptr)) return false;
   if (draft_) {
     // If a reset interrupted promotion, a committed text record consumes the
@@ -137,11 +150,20 @@ bool Outbox::begin(char kind, bool promote) {
   record_.seq=++last_;
   record_.parent=kind=='L' || kind=='V' || !promote?0:draft_;
   record_.binding=binding_; record_.card=card_; record_.kind=kind;
-  if (!sd_.random(record_.id,16) || !sd_.open_file(file(last_,record_.kind=='L'?'R':'T').c_str(),true)) return false;
-  writing_=true; index_=total_=0;
-  if (sd_.write(&record_,sizeof record_)) return true;
-  cancel();
-  return false;
+  auto temp=file(last_,'T');
+  if (!sd_.random(record_.id,16) || !sd_.open_file(temp.c_str(),true)) return false;
+  index_=total_=0;
+  if (!sd_.write(&record_,sizeof record_)) {
+    sd_.close_file();
+    return false;
+  }
+  if (kind=='L') {
+    auto path=file(last_,'R');
+    if (!sd_.close_file() || !ready() || !sd_.publish(temp.c_str(),path.c_str()) ||
+        !ready() || !sd_.resume(path.c_str(),sizeof record_)) return false;
+  }
+  writing_=true;
+  return true;
 }
 
 bool Outbox::block(const uint8_t* data, size_t n) {
@@ -270,7 +292,9 @@ void Outbox::cancel() {
   if (!writing_) return;
   writing_=false;
   sd_.close_file();
-  if (ready()) sd_.remove_file(file(last_,record_.kind=='L'?'R':'T').c_str());
+  if (record_.kind=='L') {
+    if (!ready() || !sd_.remove_file(file(last_,'R').c_str())) pending_=last_;
+  } else if (ready()) sd_.remove_file(file(last_,'T').c_str());
 }
 
 bool Outbox::finish() {

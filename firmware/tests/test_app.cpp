@@ -13018,6 +13018,14 @@ TEST("Toggle: no silence timer, one stop, new protocol and unbroken frame count"
   auto end=r.fake.last("audio.end");
   CHECK(end && (*end)["long_voice"].as_int()==1 && (*end)["frames"].as_int()==1510);
   CHECK(!r.fake.mic_on && r.app.outbox_count()==1);
+  if (end) {
+    Value receipt=receipt_for(*end,"accepted");
+    r.server(receipt.dump());
+    CHECK_EQ(r.app.outbox_count(),1u);
+    receipt.set("long_voice",1);
+    r.server(receipt.dump());
+    CHECK_EQ(r.app.outbox_count(),0u);
+  }
 }
 TEST("Toggle: offline crash needs explicit fresh approval, old plugin cannot drain it") {
   TestOutboxStore sd;
@@ -13040,6 +13048,8 @@ TEST("Toggle: offline crash needs explicit fresh approval, old plugin cannot dra
   CHECK(!boot.fake.mic_on && !boot.app.outbox_count());
   CHECK_EQ(boot.app.model().headline,"Recording interrupted");
   boot.app.on_button(hg::Button::Talk,false);
+  CHECK(boot.app.console("talk").find("@error")==0);
+  CHECK(!boot.app.outbox_count());
   g0(boot);
   CHECK_EQ(boot.app.outbox_count(),1u);
   sd.reboot();
@@ -13130,6 +13140,71 @@ TEST("Toggle: second tap is not a double-home gesture and cancellation leaves no
   r.app.on_button(hg::Button::Cancel,true);
   r.app.on_button(hg::Button::Cancel,false);
   CHECK(!r.fake.mic_on && sd.files.size()==1 && r.app.outbox_count()==1);
+}
+
+TEST("Toggle: revocation interrupts capture without deleting the card file or leaving a hot mic") {
+  for (bool card : {true,false}) {
+    TestOutboxStore sd;
+    Rig r;
+    r.hal.outbox=&sd;
+    r.bring_online_with(true,toggle_offer);
+    if (card) CHECK(r.app.enable_outbox(true));
+    r.app.console("set talk_mode toggle");
+    g0(r);
+    int16_t samples[640]={4};
+    r.app.on_mic_samples(samples,640);
+    r.server(R"({"type":"unpaired","reason":"routed"})");
+    r.advance(4000);
+    CHECK(!r.fake.mic_on && !r.fake.last("audio.end"));
+    if (card) CHECK(!sd.files.empty() && r.app.voice_dialog() && !r.app.outbox_count());
+    else CHECK(!r.app.voice_dialog());
+  }
+}
+
+TEST("Toggle: a timer cannot cover recovery controls and change what G0 does") {
+  TestOutboxStore sd;
+  Rig r;
+  r.hal.outbox=&sd;
+  r.bring_online_with(true,toggle_offer);
+  CHECK(r.app.enable_outbox(true));
+  r.app.console("set talk_mode toggle");
+  g0(r);
+  int16_t samples[640]={2};
+  r.app.on_mic_samples(samples,640);
+  sd.reboot();
+  Rig boot;
+  boot.hal.outbox=&sd;
+  boot.fake.kv=r.fake.kv;
+  boot.bring_online_with(true,toggle_offer);
+  boot.server(R"({"type":"action","id":"t1","name":"timer.start","args":{"seconds":1}})");
+  boot.advance(1500);
+  CHECK_EQ(boot.app.model().headline,"Recording interrupted");
+  CHECK(!boot.fake.last("audio.start") && !boot.app.outbox_count());
+}
+TEST("Toggle: stale destination and an enabled outbox cannot become an online-only recording") {
+  TestOutboxStore sd;
+  Rig r;
+  r.hal.outbox=&sd;
+  r.fake.kv["talk_mode"]="toggle";
+  r.fake.kv["ob_enable"]="1";
+  r.fake.kv["ob_route"]=std::string(64,'0');
+  r.bring_online_with(true,toggle_offer);
+  g0(r);
+  CHECK(!r.fake.mic_on && !r.fake.last("audio.start"));
+  CHECK_EQ(r.fake.kv["ob_route"],std::string(64,'0'));
+}
+TEST("Toggle: a missing SD warning survives transient hint expiry") {
+  TestOutboxStore sd;
+  Rig r;
+  r.hal.outbox=&sd;
+  r.bring_online_with(true,toggle_offer);
+  CHECK(r.app.enable_outbox(true));
+  r.app.console("set talk_mode toggle");
+  sd.card=0;
+  r.advance(5600);
+  CHECK(r.app.model().hint!="G0 Toggle");
+  g0(r);
+  CHECK(!r.fake.mic_on);
 }
 
 TEST("Cardputer: the pending count shares the ready bar with the keyboard shortcut") {

@@ -141,7 +141,11 @@ void App::timer_tick() {
   }
   // The alarm waits for a quiet moment: never beep into an open microphone, and let
   // a question from Hermes, a Wi-Fi setup, a pairing or a firmware update go first.
-  if (timer_due_ && mode_ != Mode::Listening && !prompt_showing() && !wifi_setup_open() && !phone_pairing_ &&
+  if (timer_due_ &&
+#if HG_CARD_OUTBOX
+      !voice_dialog() &&
+#endif
+      mode_ != Mode::Listening && !prompt_showing() && !wifi_setup_open() && !phone_pairing_ &&
       !ota_busy() && ota_ != Ota::Restarting) {
     timer_due_ = false;
     start_alarm();

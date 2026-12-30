@@ -29,7 +29,7 @@ bool App::voice_dialog() const {
 }
 
 void App::confirm_voice_delete() {
-  if (!voice_dialog() || !box_->deleting || !box_->shown) return;
+  if (!voice_dialog() || !box_->deleting || !box_->shown || display_sleeping_ || model_.screen!=Screen::Prompt) return;
   auto& b=*box_;
   b.deleting=false;
   b.shown=0;
@@ -45,7 +45,7 @@ bool App::voice_input(Button button,bool pressed) {
       if (pressed && talk_held_) return true;
       talk_held_=pressed;
     }
-    if (!pressed || wake_display() || !b.shown || now()-b.shown<300) return true;
+    if (!pressed || wake_display() || model_.screen!=Screen::Prompt || !b.shown || now()-b.shown<300) return true;
     if (button==Button::Cancel) { b.deleting=!b.deleting; return true; }
     if (button!=Button::Talk || b.deleting) return true;
     if (!b.limit && !b.files->recovered_bytes()) return true;
@@ -72,7 +72,10 @@ void App::voice_model(UiModel& m) {
   auto& b=*box_;
   const bool dialog=voice_dialog();
   if (!dialog && !(toggling() && mode_==Mode::Listening)) {
-    if (toggling() && m.screen==Screen::Ready && hint_flash_.empty() && !outbox_count())
+    if (toggling() && b.enabled && !outbox_enabled() && m.screen==Screen::Ready)
+      m.hint="Queue unavailable";
+    else if (toggling() && m.screen==Screen::Ready && hint_flash_.empty() && !outbox_count() &&
+             !b.failed && (!b.enabled || route_ok()))
       m.hint=b.enabled?"G0 Toggle":"Online only | 60 s | No backup";
     return;
   }
@@ -90,7 +93,8 @@ void App::voice_model(UiModel& m) {
       m.headline="Checking recording"; m.detail=clock; m.hint.clear(); return;
     }
     if (!b.shown && !display_sleeping_) b.shown=now();
-    m.headline=b.deleting?"Delete recording?":b.limit?"60 s limit":"Recording interrupted";
+    m.headline=b.deleting?"Delete recording?":b.limit?"60 s limit":
+        b.interruption?b.interruption:"Recording interrupted";
     m.detail=std::string(b.limit?"Online only ":"Recovered ")+clock;
     m.hint=b.deleting?"Enter Delete | Fn+Esc Back":
         !b.limit && !b.files->recovered_bytes()?"Empty | Fn+Esc Delete":"G0 Send | Fn+Esc Delete";
@@ -106,10 +110,10 @@ void App::init_outbox() {
   box_.reset(new(std::nothrow) Delivery);
   if (!box_ || !hal_.storage) return;
   const auto label=setting("ob_route");
-  if (label.size()==64 && label.substr(0,32)==outbox_target()) {
+  box_->enabled=setting("ob_enable")=="1";
+  if (label.size()==64 && (box_->enabled || label.substr(0,32)==outbox_target())) {
     box_->route=label.substr(32);
     box_->target=label.substr(0,32);
-    box_->enabled=setting("ob_enable")=="1";
   }
   box_->poll=now();
 }
@@ -122,6 +126,7 @@ void App::welcome_outbox(const json::Value& msg) {
       route.find_first_not_of("0123456789abcdef")!=std::string::npos) return;
   b.extended=msg["long_voice"].as_int()==1;
   b.offered=route;
+  if (b.route.empty() && b.enabled) return;
   if (b.route.empty()) {
     b.route=route;
     b.target=outbox_target();
@@ -250,7 +255,7 @@ void App::h_outbox_receipt(const json::Value& m) {
   auto& c=b.item;
   if ((b.stage!=Delivery::Waiting && b.stage!=Delivery::Pause) ||
       m["outbox_v"].as_int()!=1 || m["id"].as_string()!=c.id || m["route"].as_string()!=c.route ||
-      m["size"].as_int()!=c.size || m["sha256"].as_string()!=c.digest ||
+      m["long_voice"].as_int(0)!=(c.toggle?1:0) || m["size"].as_int()!=c.size || m["sha256"].as_string()!=c.digest ||
       m["kind"].as_string()!=(c.voice?"pcm16":"text")) return;
   auto v=m["verdict"].as_string();
   if (v=="accepted") {
@@ -290,7 +295,7 @@ void App::send_committed() {
 
 void App::pump_outbox(uint32_t t) {
   auto& b=*box_;
-  if (!b.enabled || b.recording || recording_unsent()) return;
+  if (!b.enabled || b.recording || recording_unsent() || b.target!=outbox_target()) return;
   if (reached(t,b.poll)) {
     b.poll=t+3000;
     if (!b.files) {

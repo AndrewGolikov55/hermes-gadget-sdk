@@ -1286,10 +1286,25 @@ void App::h_paired(const json::Value& m) {
 void App::h_unpaired(const json::Value& m) {
 #if HG_CARD_OUTBOX
   if (box_) {
-    if (box_->recording) cancel_listening("unpaired");
+    if (toggling() && mode_==Mode::Listening) {
+      hal_.mic->stop();
+      mic_pending_.clear();
+      if (box_->recording) {
+        box_->files->interrupt();
+        box_->recording=false;
+        box_->interruption="Pairing lost";
+        storage_error();
+      } else {
+        box_->limit=box_->deleting=false;
+        set_hint_flash("Recording lost");
+      }
+    } else if (box_->recording) cancel_listening("unpaired");
     reset_delivery();
-    box_->enabled=false;
-    hal_.storage->set("ob_enable","0");
+    // Keep the queue pinned to the original enrollment during recovery.
+    if (!box_->interruption && !voice_dialog()) {
+      box_->enabled=false;
+      hal_.storage->set("ob_enable","0");
+    }
   }
 #endif
   paired_ = false;
@@ -2241,7 +2256,7 @@ void App::start_listening(bool hands_free) {
       hal_.mic->stop(); storage_error(); mode_=Mode::Idle; return;
     }
     request_id_=b.files->recording_id();
-    b.recording=true; b.failed=false; b.captured=0;
+    b.recording=true; b.failed=false; b.captured=0; b.interruption=nullptr;
     rec_on_=rec_live_=false;
     b.live=route_ok() && (!toggling() || b.extended) && !outbox_count() && send_audio_start();
     mic_encoded_=false;
@@ -2327,7 +2342,10 @@ void App::finish_listening() {
     mode_=Mode::Idle;
     if (b.failed || hal_.mic->capture_gap() || !b.files->finish()) {
       if (b.live) send(proto::message("audio.cancel"));
-      if (toggling()) b.files->interrupt(); else b.files->cancel();
+      if (toggling()) {
+        if (!b.interruption) b.interruption=hal_.mic->capture_gap()?"Audio gap":"SD write failed";
+        b.files->interrupt();
+      } else b.files->cancel();
       storage_error();
       return;
     }
@@ -2416,6 +2434,10 @@ void App::cancel_listening(std::string_view why) {
 #if HG_CARD_OUTBOX
   if (box_ && box_->recording) {
     box_->files->cancel(); box_->recording=false; box_->live=false;
+    if (box_->files->pending()) {
+      box_->interruption="Delete failed";
+      storage_error();
+    }
     mic_pending_.clear();
   }
 #endif
@@ -2647,6 +2669,7 @@ void App::on_mic_samples(const int16_t* samples, size_t count) {
 #if HG_CARD_OUTBOX
   if (toggling()) {
     if (box_->recording && (box_->failed || hal_.mic->capture_gap())) {
+      box_->interruption=box_->failed?"SD write failed":"Audio gap";
       box_->failed=true;
       finish_listening();
     } else if (!box_->recording && box_->captured>=960000) {
@@ -3285,6 +3308,15 @@ void App::update_model() {
   using i18n::Msg;
   const std::string talk = control(profile_.talk_label);
   const std::string cancel = control(profile_.cancel_label);
+#if HG_CARD_OUTBOX
+  if (voice_dialog()) {
+    if (settings_open()) close_settings();
+    if (hal_.display && hal_.display->covers_controls()) hal_.display->hide_editor();
+    voice_model(m);
+    if (!display_sleeping_) render(m);
+    return;
+  }
+#endif
   if (!wifi_setup_text_.empty()) {
     m.screen = Screen::Setup;
     m.headline = tr(Msg::WifiSetup);
@@ -3654,7 +3686,7 @@ void App::update_model() {
     else if (pending && m.screen == Screen::Ready && hint_flash_.empty() &&
              hal_.display && !hal_.display->keyboard_layout().empty()) {
       // Leave room for Ctrl+Space and the layout badge on the 240 px display.
-      m.hint = std::string(tr(talk_mode_ == TalkMode::Tap ? Msg::TalkTap : Msg::TalkHold)) + " " + talk;
+      m.hint = toggling()?"Toggle G0":std::string(tr(talk_mode_ == TalkMode::Tap ? Msg::TalkTap : Msg::TalkHold)) + " " + talk;
     }
     if (pending) m.hint = "Queue " + std::to_string(pending) + " | " + m.hint;
   }
@@ -3818,6 +3850,10 @@ std::string App::console(std::string_view raw, bool usb, uint32_t phone_generati
   if (line.empty()) return {};
   size_t sp = line.find(' ');
   std::string cmd = line.substr(0, sp);
+#if HG_CARD_OUTBOX
+  if (voice_dialog() && (cmd=="talk" || cmd=="release" || cmd=="cancel" || cmd=="new-session"))
+    return "@error local recording decision pending";
+#endif
   std::string rest = sp == std::string::npos ? std::string() : trim(std::string_view(line).substr(sp + 1));
 
   if (phone_generation) {

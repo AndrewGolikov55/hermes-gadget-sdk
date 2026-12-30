@@ -138,3 +138,40 @@ TEST("Toggle: corrupt middle or swapped card cannot be approved or removed") {
   --sd.card;
   CHECK(ok.resolve(false) && sd.files.empty());
 }
+
+TEST("Toggle: first sync failure before a durable header keeps old queue usable") {
+  TestOutboxStore sd;
+  Outbox q(sd);
+  CHECK(q.recover(route) && q.enqueue("first") && q.draft("draft"));
+  sd.budget=1; // directory entry created, header write fails before the first sync
+  CHECK(!q.begin_voice(true));
+  sd.reboot();
+  Outbox reset(sd);
+  Claim head;
+  CHECK(reset.recover(route) && reset.head(head) && reset.saved_draft()=="draft");
+}
+
+TEST("Toggle: two directory entries for an interrupted FAT rename are never modified") {
+  TestOutboxStore sd;
+  Outbox q(sd);
+  uint8_t data[1280]={7};
+  CHECK(q.recover(route) && q.begin_voice(true) && q.append(data,1280) && q.finish());
+  auto first=sd.files.begin()->first;
+  sd.files[first.substr(0,17)+"R"]=sd.files.at(first);
+  auto before=sd.files;
+  sd.reboot();
+  Outbox boot(sd);
+  CHECK(!boot.recover(route));
+  CHECK(!boot.resolve(false) && sd.files==before);
+}
+
+TEST("Toggle: failed cancellation cannot be followed by a newer draft") {
+  TestOutboxStore sd;
+  Outbox q(sd);
+  uint8_t data[1280]={7};
+  CHECK(q.recover(route) && q.begin_voice(true) && q.append(data,1280));
+  sd.budget=1;
+  q.cancel();
+  sd.budget=-1;
+  CHECK(q.pending() && !q.draft("hide older recording"));
+}

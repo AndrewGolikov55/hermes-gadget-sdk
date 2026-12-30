@@ -474,6 +474,7 @@ class App {
     uint32_t due = 0, delay = 1000, offset = 0, poll = 0, captured = 0;
     uint32_t frame = 0;
     bool extended=false, limit=false, deleting=false;
+    const char* interruption=nullptr;
     uint32_t shown=0;
     uint8_t stream = 0;
     bool enabled = false, recording = false, live = false, failed = false, retry = false;
