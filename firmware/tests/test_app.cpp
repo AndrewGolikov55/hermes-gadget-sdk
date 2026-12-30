@@ -12999,6 +12999,30 @@ void g0(Rig& r) {
   r.app.on_button(hg::Button::Talk,true);
   r.app.on_button(hg::Button::Talk,false);
 }
+TEST("Toggle: recording detail is quiet online and shows local storage after a disconnect") {
+  TestOutboxStore sd;
+  Rig r;
+  r.hal.outbox=&sd;
+  r.bring_online_with(true,toggle_offer);
+  CHECK(r.app.enable_outbox(true));
+  r.app.console("set talk_mode toggle");
+  g0(r);
+  r.advance(100);
+  CHECK_EQ(r.app.model().screen,hg::Screen::Listening);
+  CHECK(r.app.model().detail.empty());
+  CHECK_EQ(r.app.model().hint,"G0 Send | Fn+Esc Cancel");
+  r.app.on_network(false);
+  r.advance(100);
+  CHECK_EQ(r.app.model().detail,"SD only");
+  CHECK(r.fake.mic_on);
+  r.app.on_network(true);
+  r.advance(5000);
+  r.app.on_transport_open();
+  r.server(std::string(R"({"type":"welcome","session":"s2","paired":true)") + toggle_offer + "}");
+  r.advance(100);
+  CHECK(r.fake.mic_on);
+  CHECK(r.app.model().detail.empty());
+}
 TEST("Toggle: no silence timer, one stop, new protocol and unbroken frame count") {
   TestOutboxStore sd;
   Rig r;

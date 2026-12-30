@@ -101,7 +101,7 @@ void App::voice_model(UiModel& m) {
   } else {
     m.screen=Screen::Listening;
     m.headline=std::string("REC ")+clock;
-    m.detail=b.recording?(b.live?"SD + live":"SD only"):"Online only | 60 s | No backup";
+    m.detail=b.recording?(online()?"":"SD only"):"Online only | 60 s | No backup";
     m.hint="G0 Send | Fn+Esc Cancel";
   }
 }

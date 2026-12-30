@@ -370,8 +370,8 @@ Without an enabled outbox, Toggle requires a connection. It stops at 60 seconds
 and asks whether to send or delete. A disconnect can lose the entire recording,
 including while the question is open.
 
-Install the compatible plugin first. A reconnect during capture leaves the
-microphone running locally. After G0 the whole file uploads again, even if only
+Install the compatible plugin first. When disconnected, **SD only** appears below the timer.
+It disappears on reconnect while capture continues locally. After G0 the whole file uploads again, even if only
 the last few seconds were missing. Keep power available for the transfer.
 A confirmed admission removes the local original before transcription or
 execution necessarily succeeds. An unconfirmed delivery remains in the queue.
