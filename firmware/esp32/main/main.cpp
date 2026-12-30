@@ -683,17 +683,20 @@ extern "C" void app_main(void) {
 #if !CONFIG_HG_BOARD_CARDPUTER_V11
   if (g_updater.capacity()) hal.updater = &g_updater;
 #endif
-#if CONFIG_HG_BOARD_ESP32_CYD
-  // The CYD's peripherals are the panel, the BOOT key and a PDM microphone on
-  // the 4-pin header: no I2C bus, expander, codec, touch controller or PMIC to
-  // bring up.
+#if CONFIG_HG_BOARD_ESP32_CYD || CONFIG_HG_BOARD_CARDPUTER_V11
+  // Direct SPI and PDM, no I2C peripherals. Keep the unused codec, IMU
+  // firmware and touch drivers out of these small application slots.
   if (board.lcd.enabled && g_display.begin(board.lcd, nullptr)) hal.display = &g_display;
   if (board.mic.enabled && g_mic.begin(board.mic)) {
     hal.mic = &g_mic;
   } else if (board.mic.enabled) {
+#if CONFIG_HG_BOARD_ESP32_CYD
     // The PDM mic's I2S0 DMA and task stack did not fit next to the reserved
     // framebuffer band: lower kCydFrameRows in port_display.cpp if this appears.
     ESP_LOGE(TAG, "microphone did not start: not enough internal RAM for its buffers");
+#else
+    ESP_LOGE(TAG, "PDM microphone did not start");
+#endif
   }
   // No I2C bus on this board; the timezone setting and network time still apply.
   g_time.begin(board.rtc, nullptr, g_storage);
@@ -703,6 +706,17 @@ extern "C" void app_main(void) {
   parts.display = hal.display ? g_display.controller_name() : "none";
   parts.mic = hal.mic == &g_mic ? (board.mic.pdm ? "pdm" : "i2s") : "none";
   parts.time = &g_time;
+#if CONFIG_HG_BOARD_CARDPUTER_V11
+  constexpr i2c_master_bus_handle_t i2c_bus = nullptr;  // keyboard matrix
+  if (board.speaker.enabled && g_speaker.begin(board.speaker)) {
+    hal.speaker = &g_speaker;
+    hal.speaker_decoder = &g_opus;
+    parts.speaker = "i2s";
+  }
+#if CONFIG_HG_MIC_OPUS
+  if (hal.mic) hal.mic_encoder = &g_mic_opus;
+#endif
+#endif
 #else
   bool io_rail_ready = true;
 #if SOC_MIPI_DSI_SUPPORTED
