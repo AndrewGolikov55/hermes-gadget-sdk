@@ -405,6 +405,10 @@ void SpiDisplay::set_backlight(uint8_t percent) {
   if (board_backlight) { board_backlight(percent); return; }
   if (cfg_.backlight < 0) return;
   uint32_t duty = (1023u * std::min<uint8_t>(percent, 100)) / 100u;
+#if CONFIG_HG_ACTION_RGB
+  // GPIO38 also supplies the Stamp-S3A LED. A 10-bit PWM period has 1024 ticks.
+  if (percent == 100 && cfg_.backlight == 38) duty = 1024;
+#endif
   ledc_set_duty(LEDC_LOW_SPEED_MODE, kBlChannel, duty);
   ledc_update_duty(LEDC_LOW_SPEED_MODE, kBlChannel);
 }

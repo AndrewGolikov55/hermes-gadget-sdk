@@ -5,6 +5,7 @@
 #include "port_sdlog.hpp"
 #if CONFIG_HG_BOARD_CARDPUTER_V11
 #include "port_outbox.hpp"
+#include "port_peripherals.hpp"
 #endif
 
 #include <cstring>
@@ -19,6 +20,10 @@
 #include "esp_pm.h"
 #include "esp_psram.h"
 #include "esp_system.h"
+#include "esp_timer.h"
+#if CONFIG_HG_ACTION_WIFI_STATUS
+#include "esp_wifi.h"
+#endif
 #include "freertos/task.h"
 #include "hg/link_policy.hpp"
 #include "hg/link_transport.hpp"
@@ -205,6 +210,33 @@ void init_nvs() {
 #endif
   ESP_ERROR_CHECK(err);
 }
+
+#if CONFIG_HG_ACTION_SYSTEM_STATUS
+hg::SystemStatus read_system_status() {
+  return {static_cast<uint64_t>(esp_timer_get_time() / 1000000),
+          heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+          heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+          heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)};
+}
+#endif
+
+#if CONFIG_HG_ACTION_WIFI_STATUS
+bool read_wifi_status(std::optional<int>& rssi) {
+  wifi_ap_record_t ap = {};
+  switch (esp_wifi_sta_get_ap_info(&ap)) {
+    case ESP_OK:
+      rssi = ap.rssi;
+      return true;
+    case ESP_ERR_WIFI_NOT_CONNECT:
+    case ESP_ERR_WIFI_NOT_STARTED:
+    case ESP_ERR_WIFI_NOT_INIT:
+      rssi.reset();
+      return true;
+    default:
+      return false;
+  }
+}
+#endif
 
 // Example device action: a plain status LED the agent can switch with "led.set".
 void add_status_led(hg::App& app, int gpio) {
@@ -940,6 +972,18 @@ extern "C" void app_main(void) {
   if (profile.touch_screen) g_gestures = &gestures;
   apply_touch_cancel();
   add_status_led(app, board.status_led);
+#if CONFIG_HG_BOARD_CARDPUTER_V11
+  hgp::register_peripherals(app, hal);
+#endif
+#if CONFIG_HG_ACTION_WIFI_STATUS
+  app.add_wifi_status_action(read_wifi_status);
+#endif
+#if CONFIG_HG_ACTION_POWER_STATUS
+  app.add_voltage_status_action();
+#endif
+#if CONFIG_HG_ACTION_SYSTEM_STATUS
+  app.add_system_status_action(read_system_status);
+#endif
 #if CONFIG_HG_BOARD_WS_P4_TOUCH_LCD_7B || CONFIG_HG_BOARD_CORES3
   add_camera_action(app, i2c_bus);
 #endif

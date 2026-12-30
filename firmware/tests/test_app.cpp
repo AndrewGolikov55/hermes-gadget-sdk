@@ -1,6 +1,7 @@
 // Drives hg::App through a fake HAL the way a Hermes gateway would.
 #include <algorithm>
 #include <cstdlib>
+#include <cstdio>
 #include <deque>
 #include <map>
 #include <string>
@@ -10,6 +11,7 @@
 #include "check.hpp"
 #include "cardputer_compose.hpp"
 #include "hg/app.hpp"
+#include "hg/audio_level.hpp"
 #include "hg/crypto.hpp"
 #include "hg/font.hpp"
 #include "hg/keyboard_hint.hpp"
@@ -1270,6 +1272,252 @@ TEST("app: agent actions run on the device and report results") {
   res = r.fake.last("action.result");
   CHECK(res && (*res)["id"].as_string() == "x3" && !(*res)["ok"].as_bool());
   CHECK_EQ(calls, 2);
+}
+
+namespace {
+Value status_reply(Rig& r, const char* name, Value args = Value::object(), bool omit_args = false) {
+  auto request = Value::object();
+  request.set("type", "action").set("id", "s1").set("name", name);
+  if (!omit_args) request.set("args", std::move(args));
+  const auto before = r.fake.sent.size();
+  r.server(request.dump());
+  CHECK_EQ(r.fake.sent.size(), before + 1);
+  if (r.fake.sent.size() <= before) return {};
+  const auto& reply = r.fake.sent[before];
+  CHECK_EQ(reply["type"].as_string(), "action.result");
+  CHECK_EQ(reply["id"].as_string(), "s1");
+  return reply;
+}
+
+void check_status_args(Rig& r, const char* name) {
+  auto extra = Value::object();
+  extra.set("extra", 1);
+  for (const auto& args : {Value(), Value::array(), Value(0), Value(false), Value(""), extra}) {
+    auto q = status_reply(r, name, args);
+    CHECK(!q["ok"].as_bool(true) && !q.has("result"));
+    CHECK_EQ(q["error"].as_string(), "invalid_args");
+  }
+  CHECK_EQ(status_reply(r, name, {}, true)["error"].as_string(), "invalid_args");
+}
+}  // namespace
+
+TEST("system.status: exact heap fields and uptime beyond 32-bit milliseconds") {
+  Rig r;
+  static int reads;
+  reads = 0;
+  r.app.add_system_status_action([] {
+    ++reads;
+    return hg::SystemStatus{5000000, 84000, 69000, 42000};
+  });
+  r.bring_online(true);
+  check_status_args(r, "system.status");
+  CHECK_EQ(reads, 0);
+  auto q = status_reply(r, "system.status");
+  CHECK(q["ok"].as_bool() && !q.has("error"));
+  const auto& v = q["result"];
+  CHECK_EQ(v.size(), 4u);
+  CHECK_EQ(v["uptime_s"].as_int(), 5000000);
+  CHECK_EQ(v["internal_free_bytes"].as_int(), 84000);
+  CHECK_EQ(v["internal_min_free_bytes"].as_int(), 69000);
+  CHECK_EQ(v["internal_largest_bytes"].as_int(), 42000);
+  CHECK_EQ(reads, 1);
+}
+
+namespace {
+struct StatusPower : hg::Power {
+  std::optional<hg::PowerStatus> sample;
+  unsigned reads = 0;
+  std::optional<hg::PowerStatus> read() override {
+    ++reads;
+    return sample;
+  }
+  bool power_off() override { return false; }
+};
+}  // namespace
+
+TEST("power.status: voltage only, no ADC side effects") {
+  for (bool voltage_only : {false, true}) {
+    StatusPower power;
+    Rig r;
+    r.hal.power = &power;
+    power.sample = hg::PowerStatus{true, 3940, 70, false, false};
+    if (voltage_only) {
+      power.sample = hg::PowerStatus{};
+      power.sample->battery_mv = 3940;
+    }
+    r.fake.kv["batt_estimate"] = "liion";
+    r.app.add_voltage_status_action();
+    r.app.begin();
+    r.app.tick();
+    const auto before = power.reads;
+    r.fake.clock += 730;
+    auto q = status_reply(r, "power.status");
+    const auto& v = q["result"];
+    CHECK(q["ok"].as_bool());
+    CHECK_EQ(v.size(), 6u);
+    CHECK_EQ(v["sample_age_ms"].as_int(-1), 730);
+    CHECK_EQ(v["battery_mv"].as_int(), 3940);
+    for (auto key : {"battery_present", "battery_percent", "charging", "external_power"})
+      CHECK(v.has(key) && v[key].is_null());
+    CHECK_EQ(power.reads, before);
+  }
+}
+
+TEST("power.status: invalid arguments have priority") {
+  StatusPower power;
+  Rig r;
+  r.hal.power = &power;
+  r.app.add_voltage_status_action();
+  r.app.begin();
+  check_status_args(r, "power.status");
+  CHECK_EQ(power.reads, 0u);
+}
+
+TEST("power.status: age, failure and recovery") {
+  for (uint32_t start : {0u, UINT32_MAX - 5999u}) {
+    StatusPower power;
+    Rig r;
+    r.hal.power = &power;
+    r.fake.clock = start;
+    r.app.add_voltage_status_action();
+    r.app.begin();
+    auto unavailable = [&] {
+      auto q = status_reply(r, "power.status");
+      CHECK_EQ(q["error"].as_string(), "power_unavailable");
+      CHECK(!q.has("result") && !q["ok"].as_bool(true));
+    };
+    unavailable();
+    power.sample = hg::PowerStatus{};
+    power.sample->battery_mv = 3990;
+    r.app.tick();
+    r.fake.clock += 6000;
+    auto at6000 = status_reply(r, "power.status");
+    CHECK_EQ(at6000["result"]["sample_age_ms"].as_int(-1), 6000);
+    ++r.fake.clock;
+    auto at6001 = status_reply(r, "power.status");
+    CHECK_EQ(at6001["error"].as_string(), "power_stale");
+    CHECK(!at6001.has("result"));
+    CHECK_EQ(power.reads, 1u);
+    power.sample.reset();
+    r.app.tick();
+    unavailable();
+    for (auto empty : {hg::PowerStatus{}, hg::PowerStatus{true, std::nullopt, 55, false, false}}) {
+      power.sample = empty;
+      r.fake.clock += 5000;
+      r.app.tick();
+      unavailable();
+    }
+    power.sample->battery_mv = 3860;
+    r.fake.clock += 5000;
+    r.app.tick();
+    auto recovered = status_reply(r, "power.status");
+    CHECK_EQ(recovered["result"]["battery_mv"].as_int(), 3860);
+    CHECK_EQ(recovered["result"]["sample_age_ms"].as_int(-1), 0);
+    CHECK_EQ(power.reads, 5u);
+  }
+}
+
+TEST("wifi.status: link, loss, driver failure and recovery") {
+  Rig r;
+  static unsigned reads;
+  reads = 0;
+  r.app.add_wifi_status_action([](std::optional<int>& rssi) {
+    switch (++reads) {
+      case 1: rssi = -63; break;
+      case 2: break;  // no association
+      case 3: return false;
+      default: rssi = -42;
+    }
+    return true;
+  });
+  r.bring_online(true);
+  check_status_args(r, "wifi.status");
+  CHECK_EQ(reads, 0u);
+  auto q = status_reply(r, "wifi.status");
+  CHECK(q["ok"].as_bool() && q["result"]["connected"].as_bool());
+  CHECK_EQ(q["result"].size(), 2u);
+  CHECK_EQ(q["result"]["rssi_dbm"].as_int(), -63);
+  q = status_reply(r, "wifi.status");
+  CHECK(q["ok"].as_bool() && !q["result"]["connected"].as_bool(true));
+  CHECK(q["result"].has("rssi_dbm") && q["result"]["rssi_dbm"].is_null());
+  CHECK_EQ(q["result"].size(), 2u);
+  q = status_reply(r, "wifi.status");
+  CHECK(!q["ok"].as_bool(true) && !q.has("result"));
+  CHECK_EQ(q["error"].as_string(), "wifi_unavailable");
+  q = status_reply(r, "wifi.status");
+  CHECK(q["result"]["connected"].as_bool());
+  CHECK_EQ(q["result"]["rssi_dbm"].as_int(), -42);
+  CHECK_EQ(reads, 4u);
+}
+
+TEST("status: independent capabilities survive reconnect") {
+  for (unsigned mask = 0; mask < 16; ++mask) {
+    StatusPower power;
+    power.sample = hg::PowerStatus{};
+    power.sample->battery_mv = 3970;
+    Rig r;
+    r.fake.backlight = true;
+    if (mask & 8) r.hal.power = &power;
+    r.app.add_system_status_action(mask & 1 ? +[] { return hg::SystemStatus{}; } : nullptr);
+    if (mask & 2) r.app.add_voltage_status_action();
+    r.app.add_wifi_status_action(mask & 4 ? +[](std::optional<int>&) { return true; } : nullptr);
+    r.bring_online(true);
+    const auto check_hello = [&] {
+      const auto* hello = r.fake.last("hello");
+      CHECK(hello);
+      if (!hello) return;
+      const auto check_action = [&](const char* name, bool enabled, const char* description) {
+        unsigned count = 0;
+        for (const auto& a : (*hello)["actions"].elements()) {
+          if (a["name"].as_string() != name) continue;
+          ++count;
+          if (!description) continue;
+          CHECK_EQ(a["description"].as_string(), description);
+          const auto& p = a["params"];
+          CHECK_EQ(p.size(), 3u);
+          CHECK_EQ(p["type"].as_string(), "object");
+          CHECK(p["properties"].is_object() && p["properties"].size() == 0);
+          CHECK(!p["additionalProperties"].as_bool(true));
+        }
+        CHECK_EQ(count, enabled ? 1u : 0u);
+      };
+      check_action("system.status", mask & 1, "Read uptime in seconds and internal heap statistics in bytes.");
+      check_action("power.status", (mask & 10) == 10,
+                   "Read the latest power sample and its age in milliseconds. Unknown values are null. "
+                   "Battery voltage is in mV.");
+      check_action("wifi.status", mask & 4,
+                   "Read current Wi-Fi association and signal strength in dBm. This does not check internet access.");
+      check_action("speaker.volume", true, nullptr);
+      check_action("screen.brightness", true, nullptr);
+    };
+    check_hello();
+    const auto check_call = [&](const char* name, bool enabled) {
+      auto q = status_reply(r, name);
+      if (enabled) CHECK(q["ok"].as_bool());
+      else CHECK_EQ(q["error"].as_string(), std::string("unknown action: ") + name);
+    };
+    check_call("system.status", mask & 1);
+    check_call("power.status", (mask & 10) == 10);
+    check_call("wifi.status", mask & 4);
+    r.app.on_transport_closed("lost");
+    r.advance(1500);
+    r.app.on_transport_open();
+    r.server(R"({"type":"challenge","nonce":"bm9uY2U=","enrolled":false})");
+    r.server(R"({"type":"welcome","session":"s2","heartbeat_s":20,"paired":true})");
+    check_hello();
+    r.advance(5200);
+    unsigned hellos = 0, replies = 0;
+    bool voltage = false;
+    for (const auto& frame : r.fake.sent) {
+      if (frame["type"].as_string() == "hello") ++hellos;
+      if (frame["type"].as_string() == "action.result") ++replies;
+      if (frame["type"].as_string() == "state" && frame["sensors"]["battery_mv"].as_int() == 3970)
+        voltage = true;
+    }
+    CHECK_EQ(hellos, 2u);
+    CHECK_EQ(replies, 3u);
+    CHECK_EQ(voltage, (mask & 8) != 0);
+  }
 }
 
 TEST("app: lost connections retry with backoff") {
@@ -13645,4 +13893,472 @@ TEST("proxy: USB updates only the profile list even with unwritable legacy mirro
   r.fake.fail_key = "wifi_nets";
   CHECK(r.app.console(R"(proxy {"ssid":"phone","proxy":{"type":"off"}})",true).find("@error") == 0);
   CHECK(r.fake.kv == saved);
+}
+namespace {
+struct ProbeJob final : hg::PeripheralJob {
+  bool done = false;
+  int stopped = 0;
+  const char* poll(uint32_t, Value& out) override {
+    if (!done) return nullptr;
+    out.set("done", true);
+    return "";
+  }
+  void cancel() override { ++stopped; done = false; }
+};
+
+void request(Rig& r, const char* name, const char* args = "{}", const char* id = "job") {
+  r.server(std::string(R"({"type":"action","name":")") + name +
+           R"(","id":")" + id + R"(","args":)" + args + "}");
+}
+size_t replies(const Rig& r) {
+  return std::count_if(r.fake.sent.begin(), r.fake.sent.end(),
+                       [](const Value& v) { return v["type"].as_string() == "action.result"; });
+}
+Value answer(const Rig& r) {
+  auto* v = r.fake.last("action.result");
+  CHECK(v);
+  return v ? *v : Value();
+}
+void attach_probe(Rig& r, ProbeJob& job) {
+  hg::Action a;
+  a.name = "test.job";
+  a.handler = [&](const Value&, Value&, std::string& error) {
+    return r.app.defer_action(job, error);
+  };
+  r.app.add_action(std::move(a));
+  r.bring_online(true);
+}
+}  // namespace
+
+TEST("deferred action: one reply, independent sync calls and timeout") {
+  Rig r;
+  ProbeJob p;
+  attach_probe(r, p);
+  request(r, "test.job");
+  r.advance(30);
+  CHECK_EQ(replies(r), 0u);
+  request(r, "test.job", "{}", "other");
+  CHECK_EQ(answer(r)["error"].as_string(), "busy");
+  CHECK_EQ(answer(r)["id"].as_string(), "other");
+  CHECK(status_reply(r, "timer.status")["ok"].as_bool());
+  p.done = true;
+  r.advance(100);
+  CHECK_EQ(replies(r), 3u);
+  CHECK_EQ(answer(r)["id"].as_string(), "job");
+  CHECK(answer(r)["result"]["done"].as_bool());
+  p.done = false;
+  request(r, "test.job");
+  r.advance(1990);
+  CHECK_EQ(replies(r), 3u);
+  r.advance(10);
+  CHECK_EQ(answer(r)["error"].as_string(), "timeout");
+  CHECK_EQ(p.stopped, 1);
+}
+
+TEST("deferred action: disconnect discards old result and Cancel interrupts next action") {
+  Rig r;
+  ProbeJob p;
+  attach_probe(r, p);
+  request(r, "test.job");
+  r.app.on_network(false);
+  CHECK_EQ(p.stopped, 1);
+  p.done = true;
+  r.advance(100);
+  CHECK_EQ(replies(r), 0u);
+  r.app.on_network(true);
+  r.advance(1000);
+  r.app.on_transport_open();
+  r.server(R"({"type":"welcome","session":"s2","paired":true})");
+  p.done = false;
+  request(r, "test.job");
+  r.app.on_button(hg::Button::Cancel, true);
+  r.app.on_button(hg::Button::Cancel, false);
+  CHECK_EQ(answer(r)["error"].as_string(), "interrupted");
+  CHECK_EQ(p.stopped, 2);
+  r.advance(2000);
+  CHECK_EQ(replies(r), 1u);
+}
+
+namespace {
+struct TestPort final : hg::Peripherals {
+  std::vector<uint32_t> colors, notes;
+  int frames = 0;
+  bool transmitting = false;
+  bool infrared(uint8_t, uint8_t, bool repeat) override {
+    if (!repeat) transmitting = false;
+    ++frames;
+    return !fault;
+  }
+  const char* ir_done() override { return transmitting ? nullptr : ""; }
+  bool measuring = false, complete = false;
+  bool measure() override { complete = false; return measuring = true; }
+  const char* level_done(int& rms, int& peak) override {
+    if (fault) return "hardware_error";
+    if (!complete) return nullptr;
+    rms = -38;
+    peak = -17;
+    return "";
+  }
+  void end_measure() override { measuring = false; }
+  bool draining = false;
+  bool beep(unsigned hz, unsigned ms) override {
+    notes.push_back(hz * 1000 + ms);
+    return draining = !fault;
+  }
+  const char* sound_done() override { return draining ? nullptr : ""; }
+  void silence() override { draining = false; }
+  bool fault = false;
+  bool led(uint32_t rgb) override { colors.push_back(rgb); return !fault; }
+};
+struct HardwareRig : Rig {
+  TestPort port;
+  explicit HardwareRig(unsigned mask = hg::Peripherals::Led) {
+    fake.backlight = true;
+    port.available = mask;
+    app.add_peripherals(port);
+    bring_online(true);
+    CHECK(app.console("set brightness 100").find("@ok") == 0);
+  }
+};
+}  // namespace
+
+TEST("led.set: validation, colour scale, duty and cancellation") {
+  HardwareRig r;
+  const auto before = r.port.colors.size();
+  for (auto arg : {R"({})", R"({"color":"off","times":1})", R"({"color":"red","other":0})",
+                   R"({"color":"red","times":1.5})", R"({"color":"red","brightness":null})",
+                   R"({"color":"red","times":6})", R"({"color":"#1234g0"})", R"({"color":true})"}) {
+    request(r, "led.set", arg);
+    CHECK_EQ(answer(r)["error"].as_string(), "invalid_args");
+  }
+  CHECK_EQ(r.port.colors.size(), before);
+  request(r, "led.set", R"({"color":"#00FF80","brightness":100})");
+  CHECK(answer(r)["result"]["on"].as_bool());
+  CHECK_EQ(r.port.colors.back(), 0x00ff80u);
+  r.app.console("set brightness 99");
+  CHECK_EQ(r.port.colors.back(), 0u);
+  request(r, "led.set", R"({"color":"blue"})");
+  CHECK_EQ(answer(r)["error"].as_string(), "backlight_required");
+  r.app.console("set brightness 100");
+  CHECK_EQ(r.port.colors.back(), 0u);
+  r.port.colors.clear();
+  request(r, "led.set", R"({"color":"RED","times":3})");
+  r.advance(900);
+  CHECK_EQ(r.port.colors.size(), 6u);
+  CHECK_EQ(r.port.colors[0], 0x400000u);
+  CHECK_EQ(r.port.colors.back(), 0u);
+  CHECK_EQ(answer(r)["result"]["times"].as_int(), 3);
+  CHECK(!answer(r)["result"]["on"].as_bool());
+  request(r, "led.set", R"({"color":"red","times":5})");
+  r.advance(200);
+  const auto n = replies(r);
+  request(r, "led.set", R"({"color":"off"})", "off");
+  CHECK_EQ(replies(r), n + 2);
+  r.advance(1000);
+  CHECK_EQ(r.port.colors.back(), 0u);
+  request(r, "led.set", R"({"color":"green","times":1})");
+  r.app.console("set brightness 50");
+  CHECK_EQ(answer(r)["error"].as_string(), "interrupted");
+  r.app.console("set brightness 100");
+  r.port.fault = true;
+  request(r, "led.set", R"({"color":"green"})");
+  CHECK_EQ(answer(r)["error"].as_string(), "hardware_error");
+}
+
+TEST("peripheral hello: compare payload lengths on the same ten-action profile") {
+  for (unsigned mask = 0; mask < 16; ++mask) {
+    Rig r;
+    TestPort p;
+    StatusPower power;
+    r.hal.power = &power;
+    r.fake.backlight = true;
+    r.app.add_system_status_action([] { return hg::SystemStatus{}; });
+    r.app.add_voltage_status_action();
+    r.app.add_wifi_status_action([](std::optional<int>&) { return true; });
+    p.available = mask;
+    r.app.add_peripherals(p);
+    r.bring_online(true);
+    const auto* hello = r.fake.last("hello");
+    CHECK(hello);
+    if (!hello) continue;
+    const auto& list = (*hello)["actions"];
+    CHECK_EQ(list.size(), 10u + (mask & 1) + ((mask >> 1) & 1) + ((mask >> 2) & 1) + ((mask >> 3) & 1));
+    unsigned bit = 1;
+    for (const char* key : {"led.set", "buzzer.beep", "audio.level", "ir.send"}) {
+      unsigned n = 0;
+      for (const auto& entry : list.elements()) {
+        if (entry["name"].as_string() != key) continue;
+        ++n;
+        CHECK(entry["params"]["properties"].is_object());
+        CHECK(!entry["params"]["additionalProperties"].as_bool(true));
+      }
+      CHECK_EQ(n, (mask & bit) ? 1u : 0u);
+      bit <<= 1;
+    }
+    if (std::getenv("HG_MEASURE_HELLO")) {
+      std::printf("mask=%u actions=%zu hello=%zu\n", mask, list.size(), hello->dump().size());
+      if (mask == 15) std::printf("HELLO %s\n", hello->dump().c_str());
+    }
+  }
+}
+
+TEST("buzzer.beep: ranges, muted, thinking, idle gaps and drain") {
+  HardwareRig r(hg::Peripherals::Beep);
+  for (auto args : {R"({"times":0})", R"({"times":6})", R"({"times":false})", R"({"frequency_hz":299})",
+                    R"({"frequency_hz":3001})", R"({"duration_ms":39})", R"({"duration_ms":201})",
+                    R"({"times":1.1})", R"({"other":true})"}) {
+    request(r, "buzzer.beep", args);
+    CHECK_EQ(answer(r)["error"].as_string(), "invalid_args");
+  }
+  r.app.console("set volume 0");
+  request(r, "buzzer.beep");
+  CHECK_EQ(answer(r)["error"].as_string(), "muted");
+  r.app.console("set volume 40");
+  r.app.console("say find");
+  request(r, "buzzer.beep", R"({"times":2,"frequency_hz":300,"duration_ms":40})");
+  CHECK_EQ(r.port.notes.size(), 1u);
+  CHECK_EQ(r.port.notes[0], 300040u);
+  request(r, "buzzer.beep");
+  CHECK_EQ(answer(r)["error"].as_string(), "audio_busy");
+  r.advance(50);
+  r.port.draining = false;
+  r.advance(80);
+  CHECK_EQ(r.port.notes.size(), 1u);
+  r.advance(10);
+  CHECK_EQ(r.port.notes.size(), 2u);
+  r.port.draining = false;
+  r.advance(20);
+  CHECK_EQ(answer(r)["result"]["beeped"].as_int(), 2);
+  CHECK_EQ(r.fake.volume, 40);
+  request(r, "buzzer.beep", R"({"times":5,"frequency_hz":3000,"duration_ms":200})");
+  CHECK_EQ(r.port.notes.back(), 3000200u);
+  r.server(R"({"type":"audio.start","stream":3,"rate":16000,"format":"pcm16"})");
+  CHECK_EQ(answer(r)["error"].as_string(), "interrupted");
+  CHECK(!r.port.draining && r.fake.spk_open);
+  request(r, "buzzer.beep");
+  CHECK_EQ(answer(r)["error"].as_string(), "audio_busy");
+}
+
+TEST("buzzer.beep: first G0 press takes priority") {
+  HardwareRig r(hg::Peripherals::Beep);
+  request(r, "buzzer.beep");
+  CHECK_EQ(r.port.notes.size(), 1u);
+  r.app.on_button(hg::Button::Talk, true);
+  CHECK(r.fake.mic_on && !r.port.draining);
+  CHECK_EQ(answer(r)["error"].as_string(), "interrupted");
+  request(r, "buzzer.beep");
+  CHECK_EQ(answer(r)["error"].as_string(), "audio_busy");
+}
+
+TEST("audio.level: unamplified RMS and peak, discard partial and stale blocks") {
+  hg::LevelWindow w;
+  int16_t block[320]{};
+  for (int n = 0; n < 12; ++n) w.add(block, 320);
+  CHECK(!w.full());
+  w.add(block, 320);
+  CHECK(w.full());
+  CHECK_EQ(w.rms(), -96);
+  CHECK_EQ(w.peak(), -96);
+  w = {};
+  for (auto& v : block) v = 1024;
+  for (int n = 0; n < 13; ++n) w.add(block, 320);
+  CHECK_EQ(w.rms(), -96);
+  CHECK_EQ(w.peak(), -96);
+  w = {};
+  for (int i = 0; i < 320; ++i) block[i] = 1200 + (i % 2 ? 16384 : -16384);
+  for (int n = 0; n < 12; ++n) w.add(block, 320);
+  w.add(block, 159);
+  CHECK(!w.full());
+  w.add(block, 1);
+  CHECK(w.full());
+  CHECK_EQ(w.rms(), -6);
+  CHECK_EQ(w.peak(), -6);
+  hg::MicRoute route;
+  const auto old = route.start(true);
+  CHECK(route.meter(old));
+  route.stop();
+  const auto voice = route.start(false);
+  CHECK(!route.voice(old) && !route.meter(old));
+  CHECK(route.voice(voice) && !route.meter(voice));
+}
+
+TEST("audio.level: per request, G0, no speech frames, cooldown and driver errors") {
+  HardwareRig r(hg::Peripherals::Level | hg::Peripherals::Beep);
+  request(r, "audio.level", R"({"duration_ms":250})");
+  CHECK_EQ(answer(r)["error"].as_string(), "invalid_args");
+  request(r, "audio.level");
+  CHECK(r.port.measuring);
+  request(r, "buzzer.beep");
+  CHECK_EQ(answer(r)["error"].as_string(), "audio_busy");
+  r.advance(250);
+  CHECK(!r.fake.mic_on && r.fake.sent_binary.empty());
+  r.port.complete = true;
+  r.advance(10);
+  CHECK_EQ(answer(r)["result"]["duration_ms"].as_int(), 250);
+  CHECK_EQ(answer(r)["result"]["peak_dbfs"].as_int(), -17);
+  CHECK(!r.port.measuring);
+  request(r, "audio.level");
+  CHECK_EQ(answer(r)["error"].as_string(), "rate_limited");
+  r.advance(740);
+  request(r, "audio.level");
+  CHECK(r.port.measuring);
+  r.app.on_button(hg::Button::Talk, true);
+  CHECK(!r.port.measuring && r.fake.mic_on);
+  CHECK_EQ(answer(r)["error"].as_string(), "interrupted");
+  request(r, "audio.level");
+  CHECK_EQ(answer(r)["error"].as_string(), "audio_busy");
+  HardwareRig bad(hg::Peripherals::Level);
+  request(bad, "audio.level");
+  bad.port.fault = true;
+  bad.advance(20);
+  CHECK_EQ(answer(bad)["error"].as_string(), "hardware_error");
+  CHECK(!bad.port.measuring);
+}
+
+TEST("NEC: independent decode, LSB first with complement and short repeats") {
+  std::vector<std::pair<unsigned, unsigned>> waveform;
+  auto pulse = [&](unsigned on, unsigned off) { waveform.emplace_back(on, off); };
+  hg::nec_frame(0, 69, false, pulse);
+  CHECK_EQ(waveform.size(), 34u);
+  CHECK_EQ(waveform[0].first, 9000u);
+  CHECK_EQ(waveform[0].second, 4500u);
+  unsigned decoded[4]{};
+  for (unsigned i = 0; i < 32; ++i) {
+    auto bit = waveform.at(i + 1);
+    CHECK_EQ(bit.first, 563u);
+    CHECK(bit.second == 562 || bit.second == 1687);
+    if (bit.second > 1000) decoded[i / 8] |= 1u << (i % 8);
+  }
+  CHECK_EQ(decoded[0], 0u);
+  CHECK_EQ(decoded[1], 255u);
+  CHECK_EQ(decoded[2], 69u);
+  CHECK_EQ(decoded[3], 186u);
+  waveform.clear();
+  hg::nec_frame(123, 45, true, pulse);
+  CHECK_EQ(waveform.size(), 2u);
+  CHECK_EQ(waveform[0].second, 2250u);
+  CHECK_EQ(waveform[1].first, 563u);
+}
+
+TEST("ir.send: reject bad input, wait for completion, throttle and cancel repeats across wrap") {
+  HardwareRig r(hg::Peripherals::Ir);
+  for (auto args : {R"({})", R"({"protocol":"NEC","address":256,"command":69})",
+                    R"({"protocol":"NEC","address":0,"command":-1})",
+                    R"({"protocol":"NEC","address":1,"command":1,"repeats":3})",
+                    R"({"protocol":"NEC","address":1,"command":1,"raw":true})"}) {
+    request(r, "ir.send", args);
+    CHECK_EQ(answer(r)["error"].as_string(), "invalid_args");
+  }
+  request(r, "ir.send", R"({"protocol":"other","address":1,"command":1})");
+  CHECK_EQ(answer(r)["error"].as_string(), "unsupported_protocol");
+  CHECK_EQ(r.port.frames, 0);
+  const char* cmd = R"({"protocol":"NEC","address":0,"command":69,"repeats":2})";
+  r.fake.clock = UINT32_MAX - 40;
+  r.app.on_transport_text(R"({"type":"ping","ts":42})");
+  request(r, "ir.send", cmd);
+  r.advance(80);
+  CHECK_EQ(r.port.frames, 1);
+  r.app.on_button(hg::Button::Cancel, true);
+  r.app.on_button(hg::Button::Cancel, false);
+  CHECK_EQ(answer(r)["error"].as_string(), "interrupted");
+  r.advance(400);
+  request(r, "ir.send", cmd);
+  CHECK_EQ(answer(r)["error"].as_string(), "rate_limited");
+  CHECK_EQ(r.port.frames, 1);
+  r.advance(20);
+  request(r, "ir.send", cmd);
+  r.advance(220);
+  CHECK_EQ(r.port.frames, 4);
+  r.port.transmitting = true;
+  r.advance(20);
+  CHECK_EQ(answer(r)["error"].as_string(), "rate_limited");
+  r.port.transmitting = false;
+  r.advance(10);
+  CHECK_EQ(answer(r)["result"]["frames_sent"].as_int(), 3);
+  r.advance(250);
+  request(r, "ir.send", R"({"protocol":"NEC","address":255,"command":0})");
+  r.advance(10);
+  CHECK_EQ(answer(r)["result"]["frames_sent"].as_int(), 1);
+}
+
+TEST("peripherals: require online pairing and ignore a menu exit") {
+  TestPort p;
+  Rig r;
+  p.available = hg::Peripherals::Level | hg::Peripherals::Ir;
+  r.app.add_peripherals(p);
+  r.bring_online(false);
+  request(r, "audio.level");
+  CHECK(!p.measuring);
+  request(r, "ir.send", R"({"protocol":"NEC","address":0,"command":1})");
+  CHECK_EQ(p.frames, 0);
+  HardwareRig menu;
+  CHECK(menu.app.open_settings());
+  request(menu, "led.set", R"({"color":"green","times":2})");
+  menu.app.on_button(hg::Button::Cancel, true);
+  menu.app.on_button(hg::Button::Cancel, false);
+  CHECK_EQ(replies(menu), 0u);
+  menu.advance(610);
+  CHECK(answer(menu)["ok"].as_bool());
+}
+
+TEST("peripherals: release outputs on disconnect and never resume a stale operation") {
+  HardwareRig r(15);
+  request(r, "led.set", R"({"color":"green"})");
+  request(r, "audio.level");
+  CHECK(r.port.measuring && r.port.lit);
+  r.app.on_transport_closed("lost");
+  CHECK(!r.port.measuring && !r.port.lit);
+  r.port.complete = true;
+  r.advance(2500);
+  CHECK_EQ(replies(r), 1u);
+}
+
+TEST("led.set: retry a failed blackout after dimming and during a flash") {
+  HardwareRig r;
+  request(r, "led.set", R"({"color":"red","times":1})");
+  r.port.fault = true;
+  r.advance(150);
+  CHECK_EQ(answer(r)["error"].as_string(), "hardware_error");
+  r.app.console("set brightness 50");
+  r.port.fault = false;
+  const auto count = r.port.colors.size();
+  r.app.console("set brightness 100");
+  CHECK(r.port.colors.size() > count);
+  CHECK_EQ(r.port.colors.back(), 0u);
+  request(r, "led.set", R"({"color":"blue"})");
+  r.port.fault = true;
+  request(r, "led.set", R"({"color":"off"})");
+  CHECK_EQ(answer(r)["error"].as_string(), "hardware_error");
+  const auto failed = r.port.colors.size();
+  r.port.fault = false;
+  r.advance(300);
+  CHECK(r.port.colors.size() > failed);
+  CHECK_EQ(r.port.colors.back(), 0u);
+  CHECK(!r.port.lit);
+}
+
+TEST("buzzer.beep: include DMA drain and padding in each pause") {
+  HardwareRig r(hg::Peripherals::Beep);
+  request(r, "buzzer.beep", R"({"times":5,"duration_ms":200})");
+  for (unsigned i = 1; i < 5; ++i) {
+    r.advance(240);
+    r.port.draining = false;
+    r.advance(50);
+    CHECK_EQ(r.port.notes.size(), i);
+    r.advance(10);
+    CHECK_EQ(r.port.notes.size(), i + 1u);
+  }
+  r.advance(240);
+  CHECK_EQ(replies(r), 0u);
+  r.port.draining = false;
+  r.advance(10);
+  CHECK_EQ(answer(r)["result"]["beeped"].as_int(), 5);
+}
+
+TEST("led.set: steady on means the scaled payload is nonzero") {
+  HardwareRig r;
+  request(r, "led.set", R"({"color":"#010101"})");
+  CHECK_EQ(r.port.colors.back(), 0x010101u);
+  CHECK_EQ(answer(r)["result"]["on"].as_bool(), r.port.colors.back() != 0);
+  CHECK_EQ(r.port.lit, r.port.colors.back() != 0);
 }

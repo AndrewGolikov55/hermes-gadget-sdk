@@ -131,7 +131,31 @@ bool I2sMic::begin(const I2sMicConfig& cfg) {
   return true;
 }
 
+#if CONFIG_HG_ACTION_LEVEL
+bool I2sMic::measure() {
+  if (capturing_) return false;
+  {
+    std::lock_guard<std::mutex> lock(level_lock_);
+    level_ = {};
+    warmup_ = 640;  // let the PDM filter settle for 40 ms
+  }
+  return start_capture(rate_, true);
+}
+
+const char* I2sMic::level_done(int& rms, int& peak) {
+  std::lock_guard<std::mutex> lock(level_lock_);
+  if (capture_gap_) return "hardware_error";
+  if (!level_.full()) return nullptr;
+  rms = level_.rms();
+  peak = level_.peak();
+  return "";
+}
+
+bool I2sMic::start(uint32_t sample_rate) { return start_capture(sample_rate, false); }
+bool I2sMic::start_capture(uint32_t sample_rate, bool measure) {
+#else
 bool I2sMic::start(uint32_t sample_rate) {
+#endif
   if (!rx_) return false;
   capture_gap_=false;
 #if CONFIG_HG_BOARD_CARDPUTER_V11
@@ -146,12 +170,18 @@ bool I2sMic::start(uint32_t sample_rate) {
   }
   if (i2s_channel_enable(rx_) != ESP_OK) return false;
 #endif
+#if CONFIG_HG_ACTION_LEVEL
+  route_.start(measure);
+#endif
   capturing_ = true;
   return true;
 }
 
 void I2sMic::stop() {
   if (!capturing_) return;
+#if CONFIG_HG_ACTION_LEVEL
+  route_.stop();
+#endif
   capturing_ = false;
 #if CONFIG_HG_BOARD_CARDPUTER_V11
   disable_shared(rx_, kMic);
@@ -173,7 +203,34 @@ void I2sMic::task(void* arg) {
       // PDM decimation yields 16-bit samples straight out of the driver.
       // The onboard MEMS runs quiet: ~x4 digital gain puts speech in a
       // comfortable range for the server-side VAD/STT.
-      auto rc=i2s_channel_read(self->rx_, pcm, sizeof(pcm), &got, pdMS_TO_TICKS(100));
+#if CONFIG_HG_ACTION_LEVEL
+      const uint32_t ticket = self->route_.ticket();
+#endif
+      // i2s_channel_read converts milliseconds into ticks itself. A double
+      // conversion at 100 Hz leaves too little time for a full PDM chunk.
+#if CONFIG_HG_BOARD_CARDPUTER_V11
+      constexpr uint32_t kPdmReadTimeoutMs = 100;
+#else
+      constexpr uint32_t kPdmReadTimeoutMs = pdMS_TO_TICKS(100);
+#endif
+      auto rc = i2s_channel_read(self->rx_, pcm, sizeof(pcm), &got, kPdmReadTimeoutMs);
+#if CONFIG_HG_ACTION_LEVEL
+      if (ticket != self->route_.ticket()) continue;
+      if (self->route_.meter(ticket)) {
+        std::lock_guard<std::mutex> lock(self->level_lock_);
+        if (!self->route_.meter(ticket)) continue;
+        if (rc != ESP_OK || !got || got % sizeof(int16_t)) {
+          self->capture_gap_ = true;
+          continue;
+        }
+        const size_t n = got / sizeof(int16_t);
+        const size_t skip = std::min<size_t>(self->warmup_, n);
+        self->warmup_ -= skip;
+        self->level_.add(pcm + skip, n - skip);
+        continue;  // never amplify or post measurement samples to the app
+      }
+      if (!self->route_.voice(ticket)) continue;
+#endif
       if (self->capturing_ && ((rc != ESP_OK && rc != ESP_ERR_TIMEOUT) || got%sizeof(int16_t)))
         self->capture_gap_=true;
       if (got == 0) continue;
@@ -259,6 +316,25 @@ bool I2sSpeaker::begin(uint32_t sample_rate) {
   draining_ = false;
   return true;
 }
+
+#if CONFIG_HG_ACTION_BEEP
+bool I2sSpeaker::write_signal(unsigned hz, unsigned ms) {
+  // One bounded note fits the 12 KiB stream buffer. Silence at the end
+  // keeps the last samples audible while I2S drains its DMA descriptors.
+  constexpr uint32_t rate = 16000;
+  const hg::Tone note{static_cast<uint16_t>(hz), static_cast<uint16_t>(ms), 30, 9000};
+  const auto pcm = hg::synth_tones(&note, 1, rate, 10);
+  const size_t bytes = pcm.size() * sizeof(int16_t);
+  if (!bytes || busy() || xStreamBufferSpacesAvailable(buffer_) < bytes || !begin(rate)) return false;
+  write_failed_ = false;
+  if (xStreamBufferSend(buffer_, pcm.data(), bytes, 0) != bytes) {
+    abort();
+    return false;
+  }
+  end();
+  return true;
+}
+#endif
 
 void I2sSpeaker::write(const int16_t* samples, size_t count) {
   if (!open_) return;
@@ -346,7 +422,12 @@ void I2sSpeaker::task(void* arg) {
     for (size_t i = 0; i < n; ++i) chunk[i] = static_cast<int16_t>(chunk[i] * vol / 100);
     size_t written = 0;
     // The timeout is in ms, not ticks: one shorter than a DMA buffer (15 ms at 16 kHz) drops samples.
-    i2s_channel_write(self->tx_, chunk, n * sizeof(int16_t), &written, kWriteTimeoutMs);
+    const auto rc = i2s_channel_write(self->tx_, chunk, n * sizeof(int16_t), &written, kWriteTimeoutMs);
+#if CONFIG_HG_ACTION_BEEP
+    if (rc != ESP_OK || written != n * sizeof(int16_t)) self->write_failed_ = true;
+#else
+    (void)rc;
+#endif
   }
 }
 

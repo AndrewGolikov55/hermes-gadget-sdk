@@ -40,8 +40,10 @@ if(IDF_TARGET STREQUAL "esp32s3" OR IDF_TARGET STREQUAL "esp32p4")
     list(APPEND HG_RGB_REQUIRES esp_lcd_st7701 esp_lcd_panel_io_additions)
 endif()
 if(CONFIG_HG_BOARD_CARDPUTER_V11)
-    set(HG_OUTBOX_SOURCE "port_outbox.cpp" "port_proxy.cpp")
-    set(HG_OUTBOX_REQUIRES esp_driver_sdspi tcp_transport esp-tls)
+    set(HG_OUTBOX_SOURCE "port_outbox.cpp" "port_proxy.cpp" "port_peripherals.cpp")
+endif()
+if(IDF_TARGET STREQUAL "esp32s3")
+    set(HG_OUTBOX_REQUIRES esp_driver_sdspi tcp_transport esp-tls esp_driver_rmt)
 endif()
 idf_component_register(
     SRCS

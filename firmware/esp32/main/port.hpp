@@ -68,6 +68,9 @@
 #include "freertos/semphr.h"
 #include "freertos/stream_buffer.h"
 #include "hg/app.hpp"
+#if CONFIG_HG_ACTION_LEVEL
+#include "hg/audio_level.hpp"
+#endif
 #include "hg/hal.hpp"
 #include "hg/relay_link.hpp"
 #include "hg/setup.hpp"
@@ -339,11 +342,22 @@ class I2sMic final : public hg::AudioIn {
  public:
   bool capture_gap() const override { return capture_gap_; }
   bool begin(const I2sMicConfig& cfg);
+#if CONFIG_HG_ACTION_LEVEL
+  bool measure();
+  const char* level_done(int& rms, int& peak);
+#endif
   bool start(uint32_t sample_rate) override;
   void stop() override;
 
  private:
   static void task(void* arg);
+#if CONFIG_HG_ACTION_LEVEL
+  hg::MicRoute route_;
+  std::mutex level_lock_;
+  hg::LevelWindow level_;
+  unsigned warmup_ = 0;
+  bool start_capture(uint32_t rate, bool measure);
+#endif
   i2s_chan_handle_t rx_ = nullptr;
   uint32_t rate_ = 16000;
   bool pdm_ = false;  // PDM capture yields 16-bit samples; I2S yields 32-bit
@@ -364,6 +378,13 @@ bool dac_beep(int gpio);
 
 class I2sSpeaker final : public hg::AudioOut {
  public:
+#if CONFIG_HG_ACTION_BEEP
+  bool write_signal(unsigned hz, unsigned ms);
+  bool write_failed() const { return write_failed_; }
+ private:
+  std::atomic<bool> write_failed_{false};
+ public:
+#endif
   bool begin(const I2sSpeakerConfig& cfg);
   bool begin(uint32_t sample_rate) override;
   void write(const int16_t* samples, size_t count) override;

@@ -188,6 +188,41 @@ menu "Hermes Gadget"
             bool "Custom pins (configure below)"
     endchoice
 
+    config HG_ACTION_SYSTEM_STATUS
+        bool "Expose uptime and internal heap statistics (system.status)"
+        depends on HG_BOARD_CARDPUTER_V11
+        default y
+
+    config HG_ACTION_POWER_STATUS
+        bool "Expose recent battery voltage (power.status)"
+        depends on HG_BOARD_CARDPUTER_V11
+        default y
+
+    config HG_ACTION_WIFI_STATUS
+        bool "Expose Wi-Fi association and RSSI (wifi.status)"
+        depends on HG_BOARD_CARDPUTER_V11
+        default y
+
+    config HG_ACTION_RGB
+        bool "Cardputer RGB light (led.set)"
+        depends on HG_BOARD_CARDPUTER_V11
+        default y
+
+    config HG_ACTION_BEEP
+        bool "Cardputer speaker signal (buzzer.beep)"
+        depends on HG_BOARD_CARDPUTER_V11
+        default y
+
+    config HG_ACTION_LEVEL
+        bool "Cardputer one-shot microphone level (audio.level)"
+        depends on HG_BOARD_CARDPUTER_V11
+        default y
+
+    config HG_ACTION_IR
+        bool "Cardputer NEC infrared transmitter (ir.send)"
+        depends on HG_BOARD_CARDPUTER_V11
+        default y
+
     menu "Custom board pins"
         depends on HG_BOARD_CUSTOM
 

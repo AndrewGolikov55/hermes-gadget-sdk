@@ -1887,6 +1887,22 @@ Select `cardputer-v11`. The ADV profile expects different audio and keyboard har
 | SPM1423 | I2S0 PDM RX clock 43, data 46, right slot, 16 kHz PCM |
 | NS4168 | I2S1 TX BCLK 41, WS 43, data 42 |
 | G0 and battery | Button 0, voltage divider on 10 |
+| WS2812B on Stamp-S3A | Data 21, requires full backlight on 38 |
+| IR transmitter | GPIO 44, 38 kHz carrier |
+
+See the [Cardputer v1.1 pin map](https://docs.m5stack.com/en/core/Cardputer_v1.1)
+and [Stamp-S3A module](https://docs.m5stack.com/en/core/Stamp-S3A).
+The v1.1 build enables [peripheral actions](porting.md#cardputer-v11-peripheral-actions)
+independently through `CONFIG_HG_ACTION_RGB`, `CONFIG_HG_ACTION_BEEP`,
+`CONFIG_HG_ACTION_LEVEL` and `CONFIG_HG_ACTION_IR`. RGB and IR each own an
+RMT channel. The audio actions reuse the existing microphone and speaker.
+
+This profile enables three [status actions](porting.md#cardputer-v11-status-actions).
+Disable them independently with `CONFIG_HG_ACTION_SYSTEM_STATUS`,
+`CONFIG_HG_ACTION_POWER_STATUS` and `CONFIG_HG_ACTION_WIFI_STATUS`. Each
+requires the v1.1 profile. The voltage divider gives no charge percentage
+or USB connection state. Wi-Fi status describes the current access point
+association, even when the device cannot reach the internet.
 
 Only one audio controller drives GPIO 43 at a time. The screen uses 32-row
 windows to reserve internal RAM for live audio and secure WebSockets.

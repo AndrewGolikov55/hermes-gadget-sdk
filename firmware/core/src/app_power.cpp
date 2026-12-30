@@ -57,7 +57,19 @@ void App::apply_backlight() {
   if (clock_showing_) level = std::min(level, std::max(5, brightness_ * kClockPercent / 100));
   if (display_dimmed_) level = std::min(level, 10);
   if (display_sleeping_ || face_down_) level = 0;
+#if HG_PERIPHERALS
+  if (peripheral_ && level < 100) {
+    if (peripheral_->active == Peripherals::Led) stop_peripheral("interrupted");
+    peripheral_->darken();
+  }
+#endif
   hal_.display->set_backlight(static_cast<uint8_t>(level));
+#if HG_PERIPHERALS
+  if (peripheral_) {
+    peripheral_->full_light = level == 100;
+    if (peripheral_->full_light && peripheral_->pending_clear) peripheral_->darken();
+  }
+#endif
 }
 
 bool App::wake_display() {
@@ -191,6 +203,9 @@ void App::battery_alert_check() {
 }
 
 bool App::play_tones(const Tone* tones, size_t count) {
+#if HG_PERIPHERALS
+  interrupt_audio();
+#endif
   if (!hal_.speaker || in_stream_ >= 0 || speaking() || hal_.speaker->busy() || mode_ != Mode::Idle || alarm_ ||
       face_down_)
     return false;

@@ -10,6 +10,11 @@
   recordings and negotiated disk-backed voice uploads to the Gadget plugin.
 
 - Cardputer v1.1 firmware `0.7.0-5` supports per-network HTTP CONNECT and SOCKS5 for WSS, optional proxy authentication, and route diagnostics in Wi-Fi setup and USB status.
+- Cardputer v1.1 firmware `0.7.0-4` adds optional LED, beep, relative sound
+  level and NEC transmission actions. The v1.1 build now skips initialization
+  code for absent I2C peripherals to save application space.
+- Cardputer v1.1 firmware `0.7.0-2` can report uptime, internal heap, battery voltage and
+  Wi-Fi signal strength through three independent read-only Gadget actions.
 
 - Cardputer v1.1 firmware `0.7.0-1` labels pending messages `Queue` and keeps the layout shortcut visible next to the count.
 

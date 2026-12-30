@@ -569,6 +569,10 @@ const char* App::activity() const {
 }
 
 void App::drop_session(std::string_view reason) {
+#if HG_PERIPHERALS
+  stop_peripheral(nullptr);
+  if (peripheral_) peripheral_->darken();
+#endif
 #if HG_CARD_OUTBOX
   if (box_) {
     if (toggling() && mode_==Mode::Listening && !box_->recording) {
@@ -1284,6 +1288,10 @@ void App::h_paired(const json::Value& m) {
 }
 
 void App::h_unpaired(const json::Value& m) {
+#if HG_PERIPHERALS
+  stop_peripheral("interrupted");
+  if (peripheral_) peripheral_->darken();
+#endif
 #if HG_CARD_OUTBOX
   if (box_) {
     if (toggling() && mode_==Mode::Listening) {
@@ -1486,6 +1494,9 @@ void App::h_audio_start(const json::Value& m) {
     log(LogLevel::Warn, "decoder refused stream");
     return;
   }
+#if HG_PERIPHERALS
+  interrupt_audio();
+#endif
   if (!hal_.speaker->begin(rate)) {
     log(LogLevel::Warn, "speaker refused stream");
     set_hint_flash(tr(i18n::Msg::SpeakerUnavailable));
@@ -1515,6 +1526,9 @@ void App::h_audio_abort(const json::Value& m) {
 }
 
 void App::stop_playback() {
+#if HG_PERIPHERALS
+  interrupt_audio();
+#endif
   if (hal_.speaker && (in_stream_ >= 0 || hal_.speaker->busy())) hal_.speaker->abort();
   in_stream_ = -1;
 }
@@ -1943,7 +1957,16 @@ void App::h_action(const json::Value& m) {
   } else {
     json::Value result = json::Value::object();
     std::string error;
+#if HG_PERIPHERALS
+    const bool idle = !job_;
+#endif
     bool ok = found->handler(m["args"], result, error);
+#if HG_PERIPHERALS
+    if (idle && job_) {
+      job_id_ = m["id"];
+      return;
+    }
+#endif
     res.set("ok", ok);
     if (ok) res.set("result", result);
     else res.set("error", error.empty() ? "action failed" : error);
@@ -2150,6 +2173,12 @@ void App::on_button(Button button, bool pressed, bool touch) {
       if (!cancel_held_) return;
       cancel_held_ = false;
       if (cancel_long_fired_) return;
+#if HG_PERIPHERALS
+      if (job_ && !choice_showing() && !prompt_showing() && overlay_ == Overlay::None) {
+        stop_peripheral("interrupted");
+        if (mode_ == Mode::Idle) return;
+      }
+#endif
       if (choice_showing()) {
         // Without Up/Down or touch, CANCEL steps through the answers; the last row cancels.
         if (choice_steps() && !touch) choice_move(+1, true);
@@ -3047,6 +3076,9 @@ void App::h_ota_abort(const json::Value&) {
 // Main loop
 
 void App::tick() {
+#if HG_PERIPHERALS
+  peripheral_tick();
+#endif
   cancel_revoked_recording();
   const uint32_t t = now();
 #if HG_CARD_OUTBOX

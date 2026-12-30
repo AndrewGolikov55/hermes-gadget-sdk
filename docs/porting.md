@@ -201,6 +201,61 @@ The firmware also ships `timer.start`, `timer.status` and `timer.cancel` on ever
 
 Every board with a display also ships [`face.set`](protocol.md#the-faceset-action), which gives the face an expression. It needs nothing from the port.
 
+### Cardputer v1.1 status actions
+
+Look up the connected device with `gadget_devices`. A session with access
+to `gadget_action` can request a reading from a paired device without a
+local button press. For example, pass
+`{"gadget":"lab-v11","action":"power.status","args":{}}` using the name
+or ID from the device list. An example result is
+`{"sample_age_ms":730,"battery_mv":3940,"battery_percent":null,"battery_present":null,"charging":null,"external_power":null}`.
+
+- `system.status` returns `uptime_s` and internal heap measurements in
+  `internal_free_bytes`, `internal_min_free_bytes` and `internal_largest_bytes`.
+- `power.status` reads the latest five-second poll. A missing voltage or
+  failed read returns `power_unavailable`. Samples older than 6000 ms return
+  `power_stale`. Without a power driver the action is absent. Unknown values
+  remain null even when the screen shows an estimated percentage.
+- `wifi.status` returns `connected` and `rssi_dbm` for the current association.
+  The signal is null while disconnected. A driver error returns
+  `wifi_unavailable`. No network names or addresses are returned. When the
+  only transport drops, the device cannot answer until it reconnects.
+
+All three accept an empty object. Extra arguments return `invalid_args`.
+Other boards keep their existing actions.
+
+### Cardputer v1.1 peripheral actions
+
+Use the same paired connection and access rules as for status actions.
+Select a specific device ID when multiple devices are online. For example,
+call `gadget_action` with
+`{"gadget":"lab-v11","action":"buzzer.beep","args":{"times":2}}`.
+The firmware advertises only enabled actions with available drivers.
+
+| Action | Arguments | Result |
+|---|---|---|
+| `led.set` | Required `color` is red, green, blue, white, yellow, cyan, magenta, `#rrggbb` or off. Optional `brightness` 1–100% (default 25), `times` 1–5. Send off alone. | `led`, final `on`, and for a color its brightness and requested flash count if present. |
+| `buzzer.beep` | Optional `times` 1–5 (default 1), `frequency_hz` 300–3000 (880), `duration_ms` 40–200 (100). | `beeped` after playback at the current volume with 100 ms pauses. |
+| `audio.level` | `{}` at most once per second. | `rms_dbfs`, `peak_dbfs` from −96 to 0 and `duration_ms` 250. |
+| `ir.send` | Required `protocol` (standard `NEC`), `address` and `command` each 0–255. Optional `repeats` 0–2 (default 0). Allow 500 ms between starts. | `protocol`, `frames_sent` including short repeats. No acknowledgement from the appliance. |
+
+The LED requires 100% screen backlight. Leave the screen setting to the
+user on `backlight_required`. Omit `times` for steady light. Each flash
+lasts 150 ms followed by 150 ms off. Dimming or disconnecting clears it.
+The microphone computes relative digital levels before voice gain, with
+DC removed. This is uncalibrated for SPL or dBA. Samples stay in RAM
+during processing and never enter chat, transcription, storage or logs.
+Supply known remote codes from the caller. There is no on-device catalog.
+
+Arguments must be objects with only the listed keys and integer numeric
+values (`invalid_args`). Other protocols return `unsupported_protocol`.
+Only one peripheral operation runs at a time (`busy`). Voice takes priority
+(`audio_busy` or `interrupted`). A silent speaker returns `muted`. Other
+errors include `not_paired`, `rate_limited`, `hardware_error` and `timeout`
+after two seconds. Fn+Esc on the main screen cancels a running operation.
+Send `{"color":"off"}` to clear a steady light or interrupt flashes.
+Pending actions are discarded on disconnect and never replayed by the outbox.
+
 For runnable Linux examples, see [Home Assistant and MQTT](home-automation.md). They expose fixed lamp targets, report temperature availability and return a job ID for work that completes asynchronously.
 
 ## A non-ESP32 device

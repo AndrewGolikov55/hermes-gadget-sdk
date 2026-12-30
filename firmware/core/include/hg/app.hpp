@@ -29,6 +29,7 @@
 #include "hg/hal.hpp"
 #include "hg/i18n.hpp"
 #include "hg/json.hpp"
+#include "hg/peripherals.hpp"
 #include "hg/recording.hpp"
 #include "hg/tones.hpp"
 #include "hg/ui.hpp"
@@ -120,6 +121,14 @@ struct DeviceProfile {
   void* (*recording_alloc)(size_t) = nullptr;
 };
 
+// Optional port metrics. Keep the public action independent of the diagnostic report.
+struct SystemStatus {
+  uint64_t uptime_s;
+  uint32_t internal_free_bytes;
+  uint32_t internal_min_free_bytes;
+  uint32_t internal_largest_bytes;
+};
+
 // A device-side capability the agent may invoke. `params` is a JSON-schema
 // object describing the arguments; `description` is written for the model.
 struct Action {
@@ -207,6 +216,14 @@ class App {
   void emit_event(std::string_view name, json::Value data, bool notify_agent);
   // Registers an action. Call before begin() so it is part of the hello.
   void add_action(Action action);
+#if HG_PERIPHERALS
+  // Only from an action handler. Return true immediately after scheduling.
+  void add_peripherals(Peripherals& port);
+  bool defer_action(PeripheralJob& job, std::string& error);
+#endif
+  void add_wifi_status_action(bool (*read)(std::optional<int>&));
+  void add_voltage_status_action();
+  void add_system_status_action(SystemStatus (*read)());
   // Local settings and hardware checks. No microphone samples leave the device.
   bool open_settings();
   // The settings at their Language row. A port that restarts to change fonts (hg/i18n.hpp,
@@ -1084,6 +1101,17 @@ class App {
 
   // actions & telemetry
   std::vector<Action> actions_;
+#if HG_PERIPHERALS
+  Peripherals* peripheral_ = nullptr;
+  PeripheralJob* job_ = nullptr;
+  uint32_t job_start_ = 0;
+  json::Value job_id_;
+  bool audio_available(std::string& error) const;
+  void interrupt_audio();
+  void peripheral_tick();
+  void finish_peripheral(const char* error, json::Value result);
+  void stop_peripheral(const char* reason);
+#endif
   std::vector<std::pair<std::string, double>> sensors_;
   bool sensors_dirty_ = false;
   uint32_t sensors_sent_ = 0;

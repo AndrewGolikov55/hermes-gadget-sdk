@@ -364,6 +364,27 @@ One unit, owner-operated, on a home LAN, over one day. Most of what follows was 
 
 The port stays experimental. This report covers what one day of bring-up established, not the complete physical checklist.
 
+## Cardputer v1.1 peripheral checks
+
+Pending on physical K132-V11 hardware. Start with a paired device, check
+the displayed firmware version and confirm 14 distinct actions with all
+drivers available. Use normal chat and compare the chosen arguments and
+response with the physical effect for each [action](porting.md#cardputer-v11-peripheral-actions).
+
+- Flash red three times at 100% backlight. Dim while lit and wake again.
+  Check that the LED stays off and a new request leaves brightness unchanged.
+- Play two beeps. Test mute and hold G0 during the last tone. Check the
+  first syllable, speech playback and interruption on the shared audio pin.
+- Compare quiet and loud readings. Hold G0 during a measurement. Confirm
+  the voice message starts cleanly and no extra message or SD entry appears.
+- Decode a known NEC frame and two repeats on a separate receiver.
+  Check idle output, USB console operation and cancellation between frames.
+- Cancel from the main screen. Confirm that leaving a menu alone does not
+  cancel. Drop Wi-Fi mid-action, reconnect and verify no command repeats.
+- Compare free internal heap and largest block before and after 20 cycles.
+  Check for resets, test keyboard layouts, display and queued message replay.
+  Confirm a separate ADV build advertises none of these v1.1 additions.
+
 ## Cardputer ADV port status
 
 The `cardputer-adv` profile targets M5Stack K132-Adv with Stamp-S3A

@@ -175,10 +175,16 @@ void App::settings_input(Button button, bool pressed) {
       console("set profile_grid " + std::to_string(profile_grid_ == 4 ? 6 : profile_grid_ == 6 ? 9 : profile_grid_ == 9 ? 16 : 4));
       break;
     case Menu::Microphone:
+#if HG_PERIPHERALS
+      interrupt_audio();
+#endif
       if (hal_.mic && hal_.mic->start(profile_.mic_rate)) hardware_check_ = HardwareCheck::Microphone;
       else check_result_ = tr(i18n::Msg::MicUnavailable);
       break;
     case Menu::Speaker:
+#if HG_PERIPHERALS
+      interrupt_audio();
+#endif
       if (hal_.speaker && hal_.speaker->begin(profile_.speaker_rate)) {
         // A quiet quarter-second square tone, entirely local to the device.
         std::vector<int16_t> tone(profile_.speaker_rate / 4);
