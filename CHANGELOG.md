@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Cardputer v1.1 supports per-network HTTP CONNECT and SOCKS5 for WSS, optional proxy authentication, and route diagnostics in Wi-Fi setup and USB status.
+- Cardputer v1.1 firmware `0.7.0-5` supports per-network HTTP CONNECT and SOCKS5 for WSS, optional proxy authentication, and route diagnostics in Wi-Fi setup and USB status.
 
 - Cardputer v1.1 firmware `0.7.0-1` labels pending messages `Queue` and keeps the layout shortcut visible next to the count.
 
