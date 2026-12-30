@@ -2,10 +2,10 @@
 
 ## Unreleased
 
+- Cardputer v1.1 firmware `0.7.0-1` labels pending messages `Queue` and keeps the layout shortcut visible next to the count.
+
 - Add Cardputer v1.1 Toggle recording, recovery of interrupted microSD
   recordings and negotiated disk-backed voice uploads to the Gadget plugin.
-
-- Cardputer v1.1 firmware `0.7.0-1` labels pending messages `Queue` and keeps the layout shortcut visible next to the count.
 
 - The Cardputer v1.1 build adds an opt-in microSD outbox and one draft.
   The matching Gadget plugin checks native Hermes admissions before acknowledging
