@@ -55,6 +55,16 @@ bool WifiNetworks::recover(Storage& storage) {
 
 bool WifiNetworks::save_setup(Storage& storage, const WifiCredentials& c) {
   if (!recover(storage)) return false;
+#if HG_WIFI_PROXY
+  if (c.proxy_given && !set_proxy(c.ssid, c.proxy)) return false;
+  const auto at = find(c.ssid);
+  if (at < size()) {
+    const auto& proxy = list_[at].proxy;
+    if (proxy.type == WifiProxy::Invalid ||
+        (proxy.type != WifiProxy::Off && std::string_view(c.server).substr(0,6) != "wss://") ||
+        (proxy.needs_pin() && !c.password[0])) return false;
+  }
+#endif
   json::Value old = json::Value::object();
   for (const char* key : kSetupKeys) {
     const auto value = storage.get(key);
@@ -75,11 +85,27 @@ WifiNetworks WifiNetworks::load(Storage& storage) {
   const auto ssid = read_setting(storage, "wifi_ssid");
   const std::string password = read_setting(storage, "wifi_pass").value_or("");
   json::Value saved;
-  if (raw && json::parse(*raw, saved, nullptr, 3) && saved.is_array()) {
+  const bool valid = raw && json::parse(*raw, saved, nullptr, 3) && saved.is_array();
+#if HG_WIFI_PROXY
+  if (raw && !valid) {
+    // Never guess that an unreadable route allowed direct access.
+    if (ssid && !ssid->empty()) {
+      n.list_.push_back({*ssid, password, false});
+      n.list_.back().proxy.type = WifiProxy::Invalid;
+    }
+    return n;
+  }
+#endif
+  if (valid) {
     for (const auto& e : saved.elements()) {
       if (n.list_.size() == kMax) break;
       if (!e.is_object() || e["ssid"].as_string().empty() || n.find(e["ssid"].as_string()) != n.size()) continue;
       n.list_.push_back({e["ssid"].as_string(), std::string(e["pass"].str_or("")), e["tested"].as_bool()});
+#if HG_WIFI_PROXY
+      auto& p = n.list_.back().proxy;
+      if (e.has("proxy") && (!parse_proxy(e["proxy"], p, true) ||
+                            (p.needs_pin() && n.list_.back().password.empty()))) p.type = WifiProxy::Invalid;
+#endif
     }
   }
   if (!ssid || ssid->empty()) {
@@ -105,14 +131,18 @@ bool WifiNetworks::save(Storage& storage) {
   return recover(storage) && write_list(storage);
 }
 
-bool WifiNetworks::write_list(Storage& storage) {
+bool WifiNetworks::write_list(Storage& storage, bool mirror) {
   json::Value out = json::Value::array();
   for (const auto& w : list_) {
     json::Value e = json::Value::object();
     e.set("ssid", w.ssid).set("pass", w.password).set("tested", w.tested);
+#if HG_WIFI_PROXY
+    if (w.proxy.type != WifiProxy::Off) e.set("proxy", proxy_json(w.proxy));
+#endif
     out.push(std::move(e));
   }
   if (!storage.set("wifi_nets", out.dump())) return false;
+  if (!mirror) return true;
   if (list_.empty()) {
     if (!storage.erase_checked("wifi_ssid") || !storage.erase_checked("wifi_pass")) return false;
   } else {
@@ -144,6 +174,19 @@ WifiNetworks::Added WifiNetworks::add(std::string_view ssid, std::string_view pa
   return Added::Added;
 }
 
+#if HG_WIFI_PROXY
+bool WifiNetworks::save_proxy(Storage& storage) {
+  return recover(storage) && write_list(storage, false);
+}
+
+bool WifiNetworks::set_proxy(std::string_view ssid, const WifiProxy& p) {
+  const auto at = find(ssid);
+  if (at == size() || (p.needs_pin() && (!p.pin[0] || list_[at].password.empty()))) return false;
+  list_[at].proxy = p;
+  return true;
+}
+#endif
+
 bool WifiNetworks::forget(std::string_view ssid) {
   const size_t at = find(ssid);
   if (at == size()) return false;
@@ -168,8 +211,13 @@ bool WifiNetworks::joined(std::string_view ssid) {
 
 void WifiNetworks::put_first(std::string_view ssid, std::string_view password, bool tested) {
   const size_t at = find(ssid);
-  if (at < size()) list_.erase(list_.begin() + static_cast<std::ptrdiff_t>(at));
-  else if (size() == kMax) list_.pop_back();
+  if (at < size()) {
+    move_first(ssid);
+    list_[0].password = std::string(password);
+    list_[0].tested = tested;
+    return;
+  }
+  if (size() == kMax) list_.pop_back();
   list_.insert(list_.begin(), {std::string(ssid), std::string(password), tested});
 }
 

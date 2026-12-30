@@ -7,8 +7,8 @@
 :root{color-scheme:dark;font:16px/1.5 system-ui,sans-serif;background:#101318;color:#eef1f4}
 body{max-width:30rem;margin:3rem auto;padding:0 1.25rem}h1{font-size:2rem;line-height:1.15}
 p{color:#bac3cc}label{display:block;margin-top:1.2rem;font-weight:600}
-input,button{box-sizing:border-box;width:100%;padding:.8rem;border-radius:.6rem;font:inherit}
-input{background:#1b222b;color:inherit;border:1px solid #596574;margin:.35rem 0}
+select,input,button{box-sizing:border-box;width:100%;padding:.8rem;border-radius:.6rem;font:inherit}
+select,input{background:#1b222b;color:inherit;border:1px solid #596574;margin:.35rem 0}
 input[type=checkbox]{width:auto;margin:0 .5rem 0 0;accent-color:#aadcc5}label.check{display:flex;align-items:center}
 button{margin-top:1.4rem;background:#aadcc5;color:#10291d;border:0;font-weight:700;cursor:pointer}
 button:disabled{opacity:.55;cursor:wait}small{display:block;color:#bac3cc}
@@ -24,6 +24,23 @@ button:disabled{opacity:.55;cursor:wait}small{display:block;color:#bac3cc}
 <small>Leave empty for an open network. Saved passwords are never shown here.</small>
 <label for="server">Hermes gateway address</label><input id="server" required maxlength="200" placeholder="ws://192.168.1.20:8765/gadget" inputmode="url" autocomplete="off">
 <small>Use the address shown by the Hermes gadget setup command.</small>
+<fieldset id="px" hidden style="border:0;padding:0;margin:0;min-width:0">
+<label for="proxy">Proxy for this Wi-Fi</label>
+<select id="proxy"><option value="">Keep existing (new network: off)</option><option value="off">Off</option><option value="http">HTTP CONNECT</option><option value="socks5">SOCKS5</option></select>
+<div id="pfields" hidden>
+<label class="check"><input id="pgw" type="checkbox">Use Wi-Fi gateway</label>
+<label id="phostlabel">Proxy IP or hostname<input id="phost" pattern="[A-Za-z0-9.\-]+" maxlength="96" autocomplete="off" required></label>
+<label>Proxy port<input id="pport" type="number" inputmode="numeric" min="1" max="65535" required></label>
+<label class="check"><input id="pauth" type="checkbox">Use username and password</label>
+<div id="pcreds" hidden>
+<small>Use a trusted network. Proxy credentials are sent before TLS. A gateway change requires setup again.</small>
+<label>Proxy username<input id="puser" maxlength="40" required autocomplete="off"></label>
+<label>Proxy password<input type="password" id="ppass" maxlength="64" required autocomplete="new-password"></label>
+</div>
+<label class="check"><input id="pdirect" type="checkbox">Try direct if proxy unreachable</label>
+<small>Requires wss://. Leave unchecked to wait for the proxy.</small>
+</div>
+</fieldset>
 <fieldset id="tailnet" hidden style="border:0;padding:0;margin:0">
 <label class="check" for="tn_on"><input id="tn_on" type="checkbox">Reach Hermes over my Tailscale tailnet</label>
 <small>For a Hermes computer that only listens on its tailnet address, such as ws://100.x.y.z:8765/gadget.</small>
@@ -45,6 +62,34 @@ const server = document.querySelector('#server');
 const tailnet = document.querySelector('#tailnet');
 const tnOn = document.querySelector('#tn_on');
 const tsKey = document.querySelector('#ts_key');
+const field = id => document.getElementById(id);
+const proxy = field("proxy"), gw = field("pgw"), auth = field("pauth");
+function proxyFields() {
+  const on = ["http","socks5"].includes(proxy.value);
+  field("pfields").hidden = field("pport").disabled = !on;
+  field("phostlabel").hidden = field("phost").disabled = !on || gw.checked;
+  field("pcreds").hidden = field("puser").disabled = field("ppass").disabled = !on || !auth.checked;
+  field("ppass").value = "";
+}
+for (const control of [proxy,gw,auth,field("phost"),field("pport"),field("puser")])
+  control.addEventListener("input",proxyFields);
+ssid.addEventListener("input",()=>{
+  proxy.value = field("phost").value = field("pport").value = field("puser").value = "";
+  gw.checked = auth.checked = field("pdirect").checked = false;
+  proxyFields();
+});
+proxyFields();
+function proxyData() {
+  if (field("px").hidden || !proxy.value) return {};
+  const p = {type:proxy.value};
+  if (p.type !== "off") {
+    p.host = gw.checked ? "" : field("phost").value;
+    p.port = Number(field("pport").value);
+    p.direct = field("pdirect").checked;
+    if (auth.checked) {p.user = field("puser").value; p.pass = field("ppass").value;}
+  }
+  return {proxy:p};
+}
 let nonce = '', hasTailnet = false, generation = 0;
 async function readState(current, attempt = 0) {
   if (current !== generation) return;
@@ -56,6 +101,7 @@ async function readState(current, attempt = 0) {
     if (current !== generation) return;
     if (!nonce) {
       nonce = data.nonce;
+      field("px").hidden = !data.proxy;
       ssid.value = data.ssid; server.value = data.server;
       if (data.tailnet) {
         hasTailnet = true; tailnet.hidden = false; tnOn.checked = data.tailnet.on;
@@ -105,11 +151,11 @@ form.addEventListener('submit', async event => {
   button.disabled = true;
   try {
     const response = await fetch('/api/setup', {method:'POST', headers:{'Content-Type':'application/json'},
-      body:JSON.stringify(Object.assign({ssid:ssid.value,password:password.value,server:server.value,nonce},
+      body:JSON.stringify(Object.assign({ssid:ssid.value,password:password.value,server:server.value,nonce},proxyData(),
         hasTailnet ? {tailnet:tnOn.checked,ts_key:tsKey.value} : {}))});
     const data = await response.json();
     if (!response.ok) { status.textContent = data.error; button.disabled = false; return; }
-    password.value = ''; tsKey.value = '';
+    password.value = ''; tsKey.value = ''; field('ppass').value = '';
     if (!Number.isInteger(data.attempt) || data.attempt <= 0) throw new Error();
     await readState(current, data.attempt);
   } catch { status.textContent = 'Connection interrupted. Rejoin the gadget network and reload this page.'; button.disabled = false; }

@@ -1,4 +1,5 @@
 #pragma once
+#include "hg/wifi_proxy.hpp"
 
 #include <string>
 #include <string_view>
@@ -6,6 +7,7 @@
 namespace hg {
 
 // Fixed-size payload copied through the port's event queue after validation.
+constexpr size_t kSetupLimit = HG_WIFI_PROXY ? 2048 : 1024;
 struct WifiCredentials {
   char ssid[33] = {};
   char password[65] = {};
@@ -15,6 +17,10 @@ struct WifiCredentials {
   bool tailnet_given = false;
   bool tailnet_on = false;
   char ts_key[121] = {};
+#if HG_WIFI_PROXY
+  bool proxy_given = false;
+  WifiProxy proxy{};
+#endif
 };
 
 // A Tailscale auth key as the admin console prints it: tskey-<kind>-<id>-<secret>.

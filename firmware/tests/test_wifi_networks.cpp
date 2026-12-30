@@ -167,3 +167,130 @@ TEST("console args: split like ESP-IDF's console, and quote_arg round-trips") {
   for (std::string value : {"", "plain", "two  spaces", R"(q"u\o"te\)", " edge "})
     CHECK(hg::split_args(hg::quote_arg(value)) == V({value}));
 }
+
+#include "hg/setup.hpp"
+
+TEST("proxy: reject invalid port and header injection, retain on legacy setup, clear explicitly") {
+  MemoryStorage s;
+  hg::WifiCredentials c;
+  std::string error;
+  auto parse = [&](std::string extra) {
+    return hg::parse_wifi_setup(R"({"nonce":"n","ssid":"mobile","password":"password","server":"wss://example.org/gadget")" + extra + "}", "n", c, error);
+  };
+  CHECK(!parse(R"(,"proxy":{"type":"http","host":"localhost","port":65536})"));
+  CHECK(!parse(R"(,"proxy":{"type":"http","host":"test\r\nx","port":443})"));
+  CHECK(!parse(R"(,"proxy":{"type":"http","host":"","port":80,"user":"u"})"));
+  hg::WifiNetworks n;
+  n.put_first("mobile","password",true);
+  CHECK(parse(R"(,"proxy":{"type":"http","host":"proxy.test","port":10808,"user":"u","pass":"pw","direct":true})"));
+  CHECK(n.save_setup(s,c));
+  n = hg::WifiNetworks::load(s);
+  n.put_first("home","password",true);
+  CHECK(n.save(s));
+  n = hg::WifiNetworks::load(s);
+  n.put_first("mobile","password",true);
+  CHECK(parse(""));
+  CHECK(n.save_setup(s,c));
+  CHECK(s.kv["wifi_nets"].find("proxy.test") != std::string::npos);
+  CHECK(parse(R"(,"proxy":{"type":"off"})"));
+  s.full = true;
+  CHECK(!n.save_setup(s,c));
+  CHECK(s.kv["wifi_nets"].find("proxy.test") != std::string::npos);
+  s.full = false;
+  CHECK(n.save_setup(s,c));
+  CHECK(s.kv["wifi_nets"].find("proxy.test") == std::string::npos);
+}
+
+#include "hg/proxy_tunnel.hpp"
+
+namespace {
+struct FakePipe : hg::ProxyPipe {
+  std::string readbuf, written;
+  int transfer(bool send, char* data, size_t len) override {
+    if (!len) return -1;
+    if (send) written += *data;
+    else if (readbuf.empty()) return -1;
+    else { *data = readbuf[0]; readbuf.erase(0,1); }
+    return 1;
+  }
+};
+}
+TEST("proxy: split HTTP responses and credentials stay in CONNECT") {
+  FakePipe io;
+  hg::WifiProxy p{hg::WifiProxy::Http,true,10808,"host","u","p"};
+  io.readbuf = "HTTP/1.1 200 OK\r\nX-Test: yes\r\n\r\nTLS";
+  CHECK(!hg::open_tunnel(io,p,"server.test",443));
+  CHECK_EQ(io.readbuf,std::string("TLS"));
+  CHECK_EQ(io.written,std::string("CONNECT server.test:443 HTTP/1.1\r\nHost: server.test:443\r\nProxy-Authorization: Basic dTpw\r\n\r\n"));
+  io.readbuf = "HTTP/1.1 407 Auth\r\n\r\n";
+  CHECK_EQ(std::string(hg::open_tunnel(io,p,"server.test",443)),std::string("HTTP 407 auth"));
+  io.readbuf = "HTTP/1.1 200 OK\r\n";
+  CHECK(hg::open_tunnel(io,p,"server.test",443));
+  CHECK(hg::open_tunnel(io,p,"bad\r\nx",443));
+}
+TEST("proxy: SOCKS5 requires the selected auth and consumes only the bind reply") {
+  FakePipe io;
+  hg::WifiProxy p{hg::WifiProxy::Socks,true,10808,"","a","b","192.0.2.1"};
+  CHECK(p.matches("192.0.2.1"));
+  CHECK(!p.matches("192.0.2.2"));
+  io.readbuf = std::string("\5\2\1\0\5\0\0\3\1x\0\0",12)+"TLS";
+  CHECK(!hg::open_tunnel(io,p,"x",443));
+  CHECK_EQ(io.written,std::string("\5\1\2\1\1a\1b\5\1\0\3\1x\1\273",16));
+  CHECK_EQ(io.readbuf,std::string("TLS"));
+  for (auto data : {std::string("\5\0",2),std::string("\5\2\1\1",4),std::string("\5\2\1",3)}) {
+    io.readbuf=data;
+    CHECK(hg::open_tunnel(io,p,"x",443));
+  }
+}
+
+TEST("proxy: damaged storage cannot turn the legacy mirror into a direct route") {
+  MemoryStorage s;
+  s.kv = {{"wifi_ssid","mobile"},{"wifi_pass","testwifi"},{"wifi_nets",R"([{"ssid":"mobile","proxy":)"}};
+  auto nets = hg::WifiNetworks::load(s);
+  CHECK_EQ(nets.size(), size_t(1));
+  CHECK(nets.all()[0].proxy.type == hg::WifiProxy::Invalid);
+}
+
+TEST("proxy: a malformed host and unauthenticated profile fields are rejected") {
+  hg::WifiProxy p;
+  hg::json::Value v;
+  CHECK(hg::json::parse(R"({"type":"http","host":"host","port":80,"password":"ignored"})",v));
+  CHECK(!hg::parse_proxy(v,p));
+  CHECK(hg::json::parse(R"({"type":"http","host":"999.0.0.1","port":80})",v));
+  CHECK(!hg::parse_proxy(v,p));
+}
+
+TEST("proxy: profile follows a network through repeated joins and forget") {
+  MemoryStorage s;
+  hg::WifiNetworks nets;
+  hg::WifiProxy p{hg::WifiProxy::Socks,false,10808,"proxy.test"};
+  for (auto ssid : {"a","b","c","d","e"}) {
+    nets.add(ssid,"password");
+    CHECK(nets.set_proxy(ssid,p));
+    ++p.port;
+  }
+  CHECK(nets.joined("c"));
+  CHECK(nets.save(s));
+  nets = hg::WifiNetworks::load(s);
+  CHECK_EQ(nets.all().front().proxy.port,10810);
+  CHECK(nets.forget("b"));
+  CHECK(nets.save(s));
+  CHECK(s.kv["wifi_nets"].find("10809") == std::string::npos);
+}
+
+TEST("proxy: retaining a saved profile still requires WSS and protected gateway Wi-Fi") {
+  MemoryStorage s;
+  hg::WifiNetworks n;
+  n.add("mobile","password");
+  hg::WifiProxy p{hg::WifiProxy::Socks,false,10808,"","u","p","192.0.2.1"};
+  CHECK(n.set_proxy("mobile",p));
+  CHECK(n.save(s));
+  const auto before = s.kv;
+  hg::WifiCredentials insecure{"mobile","password","ws://example.org/gadget"};
+  CHECK(!n.save_setup(s,insecure));
+  CHECK(s.kv == before);
+  n.put_first("mobile","",true);
+  hg::WifiCredentials open{"mobile","","wss://example.org/gadget"};
+  CHECK(!n.save_setup(s,open));
+  CHECK(s.kv == before);
+}

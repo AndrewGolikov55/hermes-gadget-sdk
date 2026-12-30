@@ -38,6 +38,33 @@ int run(int argc, char** argv) {
     if (i) line.push_back(' ');
     line += quote && i ? hg::quote_arg(argv[i]) : std::string(argv[i]);
   }
+#if CONFIG_HG_BOARD_CARDPUTER_V11
+  // Read the second line outside linenoise. Only the word "proxy" is echoed
+  // and added to REPL history. Always consume the complete line on overflow.
+  if (argc && std::strcmp(argv[0], "proxy") == 0) {
+    if (argc != 1) {
+      std::printf("@error use the USB proxy tool\n");
+      return 0;
+    }
+    std::printf("@proxy ready\n");
+    std::fflush(stdout);
+    line = "proxy ";
+    const size_t prefix = line.size();
+    int c;
+    while ((c = std::getchar()) != EOF && c != '\n' && c != '\r') {
+      if (line.size() < 2070) line.push_back(static_cast<char>(c));
+      // Pace the host below the USB serial driver's 256-byte RX buffer.
+      if ((line.size() - prefix) % 96 == 0) {
+        std::printf("@proxy more\n");
+        std::fflush(stdout);
+      }
+    }
+    if (c == EOF || line.size() >= 2070) {
+      std::printf("@error invalid proxy input\n");
+      return 0;
+    }
+  }
+#endif
   // The app task answers on its own time. The slot outlives this function
   // if that answer comes after the wait below gave up.
   ConsoleRequest* req = ConsoleRequest::create();
@@ -61,6 +88,9 @@ int run(int argc, char** argv) {
 void begin() {
   static const char* const kCommands[] = {"help",      "status", "diag",   "get",         "set",       "say",       "camera",
                                           "talk",      "release", "cancel", "new-session", "reconnect", "forget-key",
+#if CONFIG_HG_BOARD_CARDPUTER_V11
+                                          "proxy",
+#endif
                                           "factory-reset", "settings", "wifi-setup", "wifi", "phone", "perf", "log", "face", "choose"};
   for (const char* name : kCommands) {
     esp_console_cmd_t cmd = {};

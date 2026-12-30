@@ -1011,6 +1011,11 @@ extern "C" void app_main(void) {
   app.wifi_setup_closing = [] { return g_wifi.setup_closing(); };
   app.on_wifi_setup_ap = [] { return g_wifi.setup_ap(); };
   app.current_wifi = [] { return g_wifi.current(); };
+#if CONFIG_HG_BOARD_CARDPUTER_V11
+  g_transport.wifi = &g_wifi;
+  app.proxy_gateway = [] { return g_wifi.gateway(); };
+  app.proxy_status = [] { return g_transport.route_status(); };
+#endif
   app.on_diag = [](hg::json::Value& report) {
     hgp::diag::report(report);
 #if !CONFIG_HG_BOARD_CARDPUTER_V11

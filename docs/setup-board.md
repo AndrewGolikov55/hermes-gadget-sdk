@@ -72,6 +72,18 @@ The board saves the new Wi-Fi credentials only after it receives an IP address o
 
 The temporary network closes ten seconds after success, after ten minutes, or when you press CANCEL or swipe down on the gadget. If the new network overlaps the setup subnet, setup closes immediately after saving and the phone may not show a success message. Setup uses a local page and needs no phone app. Saved Wi-Fi passwords are never sent back to the page. The temporary password is absent from diagnostics and is discarded when setup closes.
 
+### Cardputer v1.1 proxy settings
+
+In the temporary Wi-Fi page, choose **Proxy for this Wi-Fi**. The default keeps the saved profile for this SSID. New networks connect directly. Choose **Off** to remove a profile. Entering a replacement requires all fields again. Changing the network name clears the proxy form. Use the existing **Check connection and save** button. The board saves after it joins Wi-Fi and obtains an IP address. The next connection to Hermes tests the route.
+
+- Choose **HTTP CONNECT** or **SOCKS5** and use a `wss://` Hermes address. Enter a proxy IPv4 address or DNS name (up to 96 bytes) and port (1–65535), or enable **Use Wi-Fi gateway** to use the current router address. Use the proxy port confirmed for that network. The proxy resolves the Hermes name.
+- Leave authentication unchecked or supply a username and password (40 and 64 bytes maximum). HTTP Basic and SOCKS5 send these credentials before TLS. Use a trusted network and a separate password. The device stores credentials in NVS. Anyone with physical flash access may be able to read them. For gateway authentication, join a protected Wi-Fi network first. A changed gateway IP requires entering the profile again.
+- By default Gadget waits for the proxy. **Try direct if proxy unreachable** allows one direct WSS attempt when proxy TCP or name resolution fails. This may expose the destination outside a VPN. Authentication failures, refused tunnels and TLS failures never trigger this fallback.
+- Highlight **Wi-Fi setup** in Settings to see the route and current stage. USB `status` includes `route`. An online status requires a Hermes welcome. The profile applies to Gadget WSS only. The phone must keep its hotspot and proxy accessible. A working LAN proxy alone does not confirm mobile tethering or VPN routing.
+- For USB, close other serial clients and run `python tools/wifi_proxy.py DEVICE` with pyserial installed. Enter the saved network name, proxy mode and settings at the prompts. Gateway authentication requires the selected network to be connected. The tool uses a separate non-echoed record after the board accepts the command. Never put secrets in shell or console command lines. Older firmware may discard proxy settings when saving networks.
+
+### USB setup
+
 USB remains available if phone setup cannot connect. The console accepts `wifi-setup` to start it and show its temporary credentials, or `wifi-setup close` to cancel it. If the console reports that the network is still closing, the board keeps retrying. Restart it if the temporary network stays up. Use USB for networks that overlap the setup subnet `192.168.4.0/24` and for gateway access-token changes. Firmware supports open networks and WPA2-compatible personal networks; enterprise Wi-Fi is not supported. Raspberry Pi networking is configured in Raspberry Pi OS, not through this page.
 
 ## Get help

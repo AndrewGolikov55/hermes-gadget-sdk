@@ -40,8 +40,8 @@ if(IDF_TARGET STREQUAL "esp32s3" OR IDF_TARGET STREQUAL "esp32p4")
     list(APPEND HG_RGB_REQUIRES esp_lcd_st7701 esp_lcd_panel_io_additions)
 endif()
 if(CONFIG_HG_BOARD_CARDPUTER_V11)
-    set(HG_OUTBOX_SOURCE "port_outbox.cpp")
-    set(HG_OUTBOX_REQUIRES esp_driver_sdspi)
+    set(HG_OUTBOX_SOURCE "port_outbox.cpp" "port_proxy.cpp")
+    set(HG_OUTBOX_REQUIRES esp_driver_sdspi tcp_transport esp-tls)
 endif()
 idf_component_register(
     SRCS
@@ -137,4 +137,9 @@ idf_component_register(
 target_compile_definitions(${COMPONENT_LIB} PRIVATE LOG_LOCAL_LEVEL=ESP_LOG_DEBUG)
 if(HG_RGB_REQUIRES OR CONFIG_HG_BOARD_WS_ESP32S31_TOUCH_LCD_43C)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE HG_RGB_PANEL=1)
+endif()
+
+if(CONFIG_HG_BOARD_CARDPUTER_V11)
+    # IDF 6.1 assumes a built-in SSL context when polling the server's FIN.
+    target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_transport_poll_connection_closed")
 endif()

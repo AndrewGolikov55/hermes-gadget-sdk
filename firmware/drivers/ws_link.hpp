@@ -156,6 +156,7 @@ struct TxItem {
   uint8_t opcode;  // kText, kBinary or kClose
   const uint8_t* data;
   size_t len;
+  void* external = nullptr;  // close only, released after the client stops
 };
 
 enum class Outcome { Sent, Failed, Dropped, Destroyed };

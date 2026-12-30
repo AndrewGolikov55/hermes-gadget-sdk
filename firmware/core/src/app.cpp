@@ -3727,8 +3727,19 @@ void App::clock_model(UiModel& m) const {
 
 std::string App::status_json() const { return status_value().dump(); }
 
+std::string App::route_summary() const {
+  if (!network_up_) return "Wi-Fi offline";
+  std::string route = proxy_status();
+  if (online() || phase_ == Phase::Handshake || !fatal_.empty()) {
+    route.resize(route.find(' ') == std::string::npos ? route.size() : route.find(' '));
+    route += online() ? " / Hermes online" : !fatal_.empty() ? " / Hermes error" : " / Hermes auth";
+  }
+  return route;
+}
+
 json::Value App::status_value() const {
   json::Value s = json::Value::object();
+  if (proxy_status) s.set("route", route_summary());
   const char* phase = "boot";
   switch (phase_) {
     case Phase::Boot: phase = "boot"; break;
@@ -3931,6 +3942,29 @@ std::string App::console(std::string_view raw, bool usb, uint32_t phone_generati
     }
     return start_wifi_setup() ? "@ok " + wifi_setup_text_ : "@error Wi-Fi setup unavailable";
   }
+#if HG_WIFI_PROXY
+  if (cmd == "proxy") {
+    if (!usb || phone_generation || !hal_.storage || wifi_setup_open() || recording_unsent())
+      return "@error proxy unavailable";
+    json::Value form;
+    WifiProxy p;
+    if (rest.size() > kSetupLimit || !json::parse(rest, form, nullptr, 2) ||
+        !parse_proxy(form["proxy"], p) || (p.type != WifiProxy::Off && server_url_.rfind("wss://", 0)))
+      return "@error invalid proxy or WSS address";
+    const auto& ssid = form["ssid"].as_string();
+    const bool active = current_wifi && current_wifi() == ssid;
+    if (p.needs_pin() && active && proxy_gateway) {
+      const auto gateway = proxy_gateway();
+      if (gateway.size() < sizeof(p.pin)) std::memcpy(p.pin, gateway.data(), gateway.size());
+    }
+    auto networks = WifiNetworks::load(*hal_.storage);
+    if (!networks.set_proxy(ssid, p)) return "@error check saved Wi-Fi and current gateway";
+    if (!networks.save_proxy(*hal_.storage)) return "@error saving proxy";
+    if (on_setting_changed) on_setting_changed("wifi_nets");
+    if (active) console("reconnect");
+    return "@ok proxy";
+  }
+#endif
   if (cmd == "wifi") return wifi_command(rest);
   if (cmd == "settings") {
     if (rest == "close") { close_settings(); return "@ok settings closed"; }
