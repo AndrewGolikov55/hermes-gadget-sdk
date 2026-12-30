@@ -754,6 +754,7 @@ void App::settings_item(Menu item, UiModel& m) const {
       };
       m.detail = "microSD";
       m.body = labels[static_cast<unsigned>(files_->mode)];
+      if (files_->warning) m.body = "! " + m.body + "\nCheck file recovery";
       break;
     }
 #endif

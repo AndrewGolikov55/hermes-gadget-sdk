@@ -730,6 +730,7 @@ class App {
   struct FileSession {
     enum Stage { Idle, Short, Long, Open, Write, Read, Finish, Cleanup, Discard } stage = Idle;
     FileMode mode = FileMode::Disabled;
+    bool recover = false, warning = false;
     bool negotiated = false, refresh = false, paused = false, upload = false;
     unsigned block = 4096;
     uint8_t stream = 0;
@@ -737,7 +738,7 @@ class App {
     uint64_t offset = 0, size = 0;
     json::Value id, offer;
     std::string job, cleanup, cancelled, interrupted;
-    uint32_t display_at = 0;
+    uint32_t display_at = 0, started = 0;
   };
   std::unique_ptr<FileSession> files_;
   void init_files();
@@ -745,6 +746,7 @@ class App {
   void file_welcome(const json::Value&);
   void file_drop();
   void file_tick();
+  bool file_priority() const;
   void file_control(const json::Value&);
   void file_binary(uint8_t, uint16_t, const uint8_t*, size_t);
   void file_done(std::string, const json::Value& = {});

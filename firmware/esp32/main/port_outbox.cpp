@@ -1,6 +1,7 @@
 // Cardputer v1.1. Do not mount at startup or share the SDMMC log volume.
 #include "port_outbox.hpp"
 #include "port_files.hpp"
+#include "esp_vfs_fat.h"
 #include "hg/outbox.hpp"
 #include <cerrno>
 #include <cstring>
@@ -148,26 +149,39 @@ class CardStore final : public hg::OutboxStore {
     CardGuard guard;
     return fd_ >= 0 && outbox_card() && writing_ && ::write(fd_, data, n) == static_cast<ssize_t>(n);
   }
-  bool sync_file() override { return fd_>=0 && writing_ && fsync(fd_)==0; }
+  bool sync_file() override {
+    CardGuard guard;
+    return fd_ >= 0 && writing_ && outbox_card() && fsync(fd_) == 0;
+  }
   bool reserve() override {
-    uint64_t total=0, free=0;
-    return esp_vfs_fat_info(kRoot,&total,&free)==ESP_OK && free>=256*1024;
+    CardGuard guard;
+    uint64_t total = 0, free = 0;
+    return outbox_card() && esp_vfs_fat_info("/outbox", &total, &free) == ESP_OK && free >= 256 * 1024;
   }
   bool length(uint32_t& bytes) override {
+    CardGuard guard;
     struct stat st{};
-    if (fd_<0 || fstat(fd_,&st) || st.st_size<0 || st.st_size>INT32_MAX) return false;
-    bytes=st.st_size;
+    if (fd_ < 0 || !outbox_card() || fstat(fd_, &st) || st.st_size < 0 || st.st_size > INT32_MAX)
+      return false;
+    bytes = st.st_size;
     return true;
   }
-  bool seek(uint32_t off) override { return fd_>=0 && lseek(fd_,off,SEEK_SET)==off; }
-  bool resume(const char* name,uint32_t off) override {
+  bool seek(uint32_t off) override {
+    CardGuard guard;
+    return fd_ >= 0 && outbox_card() && lseek(fd_, off, SEEK_SET) == static_cast<off_t>(off);
+  }
+  bool resume(const char* name, uint32_t off) override {
+    CardGuard guard;
     Path p;
-    if (!identity() || key_==PSA_KEY_ID_NULL || fd_>=0 || !path(p,name)) return false;
-    fd_=::open(p,O_RDWR);
-    writing_=true;
-    uint32_t size;
-    if (length(size) && size>=off && seek(off) && ftruncate(fd_,off)==0) return true;
-    close_file();
+    if (!outbox_card() || key_ == PSA_KEY_ID_NULL || fd_ >= 0 || !path(p, name)) return false;
+    fd_ = ::open(p, O_RDWR);
+    if (fd_ < 0) return false;
+    card_users().file = p;
+    writing_ = true;
+    struct stat st{};
+    if (!fstat(fd_, &st) && st.st_size >= 0 && static_cast<uint64_t>(st.st_size) >= off &&
+        lseek(fd_, off, SEEK_SET) == static_cast<off_t>(off) && ftruncate(fd_, off) == 0) return true;
+    close_locked();
     return false;
   }
   bool close_file() override {

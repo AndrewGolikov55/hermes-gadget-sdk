@@ -54,6 +54,16 @@ std::optional<std::string> NvsStorage::get(std::string_view key) {
   size_t len = 0;
   const auto result = nvs_get_str(handle_, k.c_str(), nullptr, &len);
 #if CONFIG_HG_BOARD_CARDPUTER_V11
+#if CONFIG_HG_FILES
+  if (key == "file_mode" && result != ESP_ERR_NVS_NOT_FOUND) {
+    // Only a truly absent key may select the initial build preference.
+    char value[2]{};
+    if (result != ESP_OK || len != sizeof(value) ||
+        nvs_get_str(handle_, k.c_str(), value, &len) != ESP_OK || len != sizeof(value))
+      return std::string();
+    return std::string(value, 1);
+  }
+#endif
   // An escaped snapshot of five profiles may exceed a single NVS page.
   if (key == "wifi_undo" && result == ESP_ERR_NVS_TYPE_MISMATCH) {
     if (nvs_get_blob(handle_, k.c_str(), nullptr, &len) != ESP_OK || !len || len > 16384) return std::string();

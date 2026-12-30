@@ -14449,3 +14449,98 @@ TEST("storage: binary belongs to one stream, fsync before acknowledgement and lo
   CHECK(r.fake.last("storage.done"));
 }
 #endif
+
+#if HG_FILES
+TEST("storage: failed block releases the job, pairing loss revokes access") {
+  FileRig r;
+  r.offer();
+  uint8_t block[] = {5, 1, 0, 0, 'a'};
+  r.app.on_transport_binary(block, sizeof(block));
+  r.reply.error = "no_space";
+  r.advance(50);
+  CHECK_EQ(r.req.name, "@cancel");
+  auto result = r.fake.last("storage.done");
+  CHECK(result && (*result)["error"].as_string() == "no_space");
+  r.server(R"({"type":"unpaired"})");
+  request(r, "storage.list", R"({"path":"/"})");
+  CHECK(!answer(r)["ok"].as_bool());
+}
+
+TEST("storage: transport loss permits local cancel and no late result") {
+  FileRig r;
+  r.offer();
+  r.app.on_transport_closed("lost");
+  r.advance(20);
+  CHECK(r.app.cancel_file(false));
+  r.advance(50);
+  CHECK_EQ(r.req.name, "@cancel");
+  CHECK(!r.fake.last("storage.done"));
+  CHECK(r.fake.kv.count("file_stop"));
+}
+#endif
+
+#if HG_FILES
+TEST("storage: settings change revokes a running transfer locally and survives restart") {
+  FileRig r;
+  r.offer();
+  CHECK(r.app.open_settings());
+  for (int i = 0; i < 60 && r.app.model().detail != "microSD"; ++i) {
+    r.app.on_button(hg::Button::Down, true);
+    r.app.on_button(hg::Button::Down, false);
+  }
+  CHECK_EQ(r.app.model().detail, "microSD");
+  CHECK(r.app.model().body.find("Full Access") != std::string::npos);
+  CHECK(!r.app.cancel_file(false));
+  r.app.on_button(hg::Button::Talk, true);
+  r.app.on_button(hg::Button::Talk, false);
+  CHECK_EQ(r.fake.kv["file_mode"], "0");
+  CHECK(r.app.model().body.find("Disabled") != std::string::npos);
+  request(r,"storage.write",R"({"path":"/a","text":"x"})");
+  CHECK(!answer(r)["ok"].as_bool());
+  CHECK(r.app.console("set file_mode 3").find("@error") == 0);
+  FileRig boot(r.fake.kv["file_mode"].c_str());
+  CHECK(boot.caps().is_null());
+}
+
+TEST("storage: voice gets priority and short writes cannot start while recording") {
+  FileRig r;
+  r.app.on_button(hg::Button::Talk,true);
+  r.advance(400);
+  CHECK(r.paused);
+  request(r,"storage.append",R"({"path":"/note","text":"x"})");
+  CHECK_EQ(answer(r)["error"].as_string(),"busy");
+  r.app.on_button(hg::Button::Cancel,true);
+  r.app.on_button(hg::Button::Cancel,false);
+  r.advance(100);
+  CHECK(r.req.name != "storage.append");
+}
+
+TEST("storage: compact hello keeps legacy discovery and all 12 file actions separate") {
+  struct Worker : hg::FileWorker {
+    bool submit(hg::FileRequest&&) override { return false; }
+    bool poll(hg::FileReply&) override { return false; }
+    void cancel() override {}
+    void pause(bool) override {}
+  } worker;
+  TestPort port;
+  StatusPower power;
+  Rig r;
+  r.hal.files = &worker;
+  r.fake.kv["file_mode"] = "3";
+  r.hal.power = &power;
+  r.fake.backlight = true;
+  r.app.add_system_status_action([] { return hg::SystemStatus{}; });
+  r.app.add_voltage_status_action();
+  r.app.add_wifi_status_action([](std::optional<int>&) { return true; });
+  port.available = 15;
+  r.app.add_peripherals(port);
+  r.bring_online(true);
+  const auto* hello = r.fake.last("hello");
+  CHECK(hello);
+  if (!hello) return;
+  CHECK_EQ((*hello)["actions"].size(),14u);
+  CHECK_EQ((*hello)["caps"]["storage"]["actions"].size(),12u);
+  if (std::getenv("HG_MEASURE_HELLO"))
+    std::printf("storage hello=%zu actions=26\n",hello->dump().size());
+}
+#endif

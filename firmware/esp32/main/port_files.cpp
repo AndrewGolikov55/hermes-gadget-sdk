@@ -208,6 +208,15 @@ class CardWorker final : public hg::FileWorker {
     active_ = false;
     return true;
   }
+  bool needs_recovery() override {
+    // Query the private NVS record, without touching the SPI bus.
+    const auto log = volume_.journal();
+    hg::json::Value v;
+    if (log.empty()) return false;
+    if (!hg::json::parse(log, v)) return true;
+    const auto& stage = v["stage"].as_string();
+    return stage == "publish" || stage == "copying" || v["partial"].is_string() || v["retained"].as_bool();
+  }
   void cancel() override { files_.cancelled = true; }
   void pause(bool paused) override { files_.paused = paused; }
 };
