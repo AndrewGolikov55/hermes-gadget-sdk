@@ -1145,3 +1145,42 @@ def test_a_dark_screen_gets_only_the_latest_dashboard_when_it_wakes(gadget, make
     woke = _dashboards(sim, before)
     assert len(woke) == 1
     assert {r["label"]: r["state"] for r in woke[0]["sessions"]} == {"cli 2222": "busy", "cli 1111": "idle"}
+
+
+def test_outbox_whole_speech_respects_mute_media_and_disconnect(gadget, make_sim, monkeypatch, tmp_path):
+    from gateway.platforms.event import MessageType
+
+    sim = _paired_sim(gadget, make_sim)
+    adapter = gadget.adapter
+    device = sim.status()["device_id"]
+    event = adapter._event(adapter._session(device), "clip", "", message_type=MessageType.VOICE)
+    event.message_id = "outbox1:" + "a" * 32 + ":" + "b" * 32
+    adapter._turns[device] = event.message_id
+    content = types.SimpleNamespace(text_content="Test", media_files=[])
+    called = []
+
+    async def synth(text, source):
+        called.append(text)
+        path = tmp_path / "reply.wav"
+        path.write_bytes(b"test")
+        adapter._turns.pop(device)
+        return [str(path)], str(path)
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("A reply from the old turn must not play")
+
+    monkeypatch.setattr(adapter, "_synthesize_auto_tts", synth)
+    monkeypatch.setattr(adapter, "_play_file", unexpected)
+    adapter._auto_tts_disabled_chats.add(device)
+    gadget.run(adapter._speak_outbox_reply(event, "session", content))
+    adapter._auto_tts_disabled_chats.discard(device)
+    content.media_files = [("voice.ogg", True)]
+    gadget.run(adapter._speak_outbox_reply(event, "session", content))
+    content.media_files.clear()
+    event.voice_reply_consumed = True
+    gadget.run(adapter._speak_outbox_reply(event, "session", content))
+    assert called == []
+    event.voice_reply_consumed = False
+    gadget.run(adapter._speak_outbox_reply(event, "session", content))
+    assert called == ["Test"]
+    assert not (tmp_path / "reply.wav").exists()

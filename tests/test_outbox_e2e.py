@@ -127,3 +127,32 @@ def test_toggle_disconnect_mid_capture(paired):
     assert sent[1]["resent"] == 1
     assert sim.wait_for(lambda: sim.last_received("turn.end"), timeout=35)
     assert sum(r["path"].endswith("/audio/transcriptions") for r in gw["api"]) == 1
+
+
+@pytest.mark.parametrize("stream_text", [False, True])
+def test_whole_speech_after_hold_and_toggle(monkeypatch, request, stream_text):
+    """A non-streaming speaker should get one spoken reply in either capture mode."""
+    import test_gateway_e2e as setup
+
+    config = setup.CONFIG if stream_text else setup.CONFIG.replace("streaming:\n  enabled: true", "streaming:\n  enabled: false")
+    config = config.replace("      unauthorized_dm_behavior: pair",
+                            "      unauthorized_dm_behavior: pair\n      stream_speech: false")
+    monkeypatch.setattr(setup, "CONFIG", config)
+    sim, gw = request.getfixturevalue("paired")
+    for count, mode in enumerate(("hold", "toggle"), start=1):
+        sim.received.clear()
+        assert sim.console("set talk_mode " + mode) == "@ok talk_mode"
+        pcm = b"\x10\x00" * 16000
+        if mode == "hold":
+            sim.speak_pcm(pcm)
+        else:
+            sim.mic.inject(pcm)
+            sim.tap("talk")
+            sim.run_for(1)
+            sim.tap("talk")
+        assert sim.wait_for(lambda: sim.last_received("turn.end"), timeout=45)
+        assert sim.wait_for(lambda: sim.last_received("audio.end"), timeout=8), mode
+        types = [m["type"] for m in sim.received]
+        assert types.count("audio.start") == 1, (mode, types)
+        assert types.count("audio.end") == 1
+        assert sum(r["path"].endswith("/audio/speech") for r in gw["api"]) == count

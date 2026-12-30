@@ -44,6 +44,9 @@ IMPORTS: dict[str, tuple[str, ...]] = {
 # Private members of BasePlatformAdapter the adapter overrides or calls.
 ADAPTER_HOOKS: tuple[str, ...] = (
     "_should_auto_tts_for_chat",
+    "_extract_response_content",
+    "_wants_auto_tts",
+    "_synthesize_auto_tts",
     "_auto_tts_disabled_chats",
     "_send_exec_approval_prompt",
     "_is_sender_authorized",

@@ -2485,6 +2485,44 @@ class GadgetAdapter(BasePlatformAdapter, HubDelegate):
             return SendResult(success=False, error="the gadget is in interpreter mode; try again when it has left it")
         return None
 
+    async def _extract_response_content(self, response, event, session_key, **kwargs):
+        """Hermes 1.1.2 session_ingress.deliver_response skips base auto-TTS for producer turns."""
+        content = await super()._extract_response_content(response, event, session_key, **kwargs)
+        if (not self._stream_speech and event.message_type == MessageType.VOICE
+                and (event.message_id or "").startswith("outbox1:") and not kwargs.get("is_ephemeral_response")):
+            try:
+                await self._speak_outbox_reply(event, session_key, content)
+            except Exception as exc:
+                # Voice delivery is optional. Never lose the text or log the reply.
+                logger.warning("Gadget outbox reply speech failed (%s)", type(exc).__name__)
+        return content
+
+    async def _speak_outbox_reply(self, event, session_key, content):
+        chat = event.source.chat_id
+        session = self._session(chat)
+        if (not session or not session.paired or not session.has_speaker
+                or session.device_id in self._interpreting or session.device_id in self._live_asks):
+            return
+        # The producer carries the run generation on the event, not an interrupt guard.
+        if not self._wants_auto_tts(event, session_key, event, content.text_content, content.media_files):
+            return
+        turn = self._turns.get(session.device_id)
+        if not turn or turn != event.message_id:
+            return
+        paths, requested = await self._synthesize_auto_tts(content.text_content, event.source)
+        try:
+            for index, path in enumerate(paths):
+                if (self._session(chat) is not session or not session.paired
+                        or self._turns.get(session.device_id) != turn or not self._should_auto_tts_for_chat(chat)):
+                    break
+                played = await self._play_file(chat, path, wait=index + 1 < len(paths))
+                if not played.success:
+                    break
+        finally:
+            for path in paths or ([requested] if requested else []):
+                with contextlib.suppress(OSError):
+                    os.unlink(path)
+
     async def play_tts(self, chat_id: str, audio_path: str, **kwargs) -> SendResult:
         return self._interpret_refusal(chat_id) or await self._play_file(chat_id, audio_path)
 

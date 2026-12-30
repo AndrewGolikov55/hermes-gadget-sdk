@@ -199,6 +199,14 @@ Because a gadget is voice-first, `GadgetAdapter` answers `True` from `_should_au
 
 **Long replies and streamed speech.** Hermes gives streamed speech 10 seconds after a reply's text is complete to finish, then aborts it, and the device drops what it has not played yet. A provider that synthesizes a long reply slower than that, such as xAI for a one-minute story, is cut off partway through. `stream_speech: false` makes the adapter decline streaming, so Hermes synthesizes each whole reply first and plays it with `play_tts`. Long replies then play to the end, but speech starts only once the whole reply is synthesized.
 
+**Cardputer outbox on Hermes 1.1.2.** With `stream_speech: false`, the Gadget adapter
+asks Hermes for whole-file speech on a queued voice reply when the gateway sends
+the final text directly. This delivery path skips the usual voice-note playback
+step. The adapter respects `/voice off`, skips replies with audio attachments and
+keeps text delivery available if synthesis fails. After a Hermes update, run
+`test_whole_speech_after_hold_and_toggle` with both text streaming settings to
+check for missing or duplicate audio.
+
 ### Interpreter mode
 
 In interpreter mode a gadget translates between two languages instead of answering ([how to use it](using-gadget.md#interpreter-mode)). `plugin/interpret.py` holds the parts that do not depend on Hermes.
