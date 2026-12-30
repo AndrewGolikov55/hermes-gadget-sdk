@@ -82,7 +82,7 @@ def _device(device_id: str, rec: dict[str, Any], live: dict[str, Any] | None) ->
         "battery": live.get("battery") if isinstance(live.get("battery"), dict) else None,
         "paired": bool(live.get("paired")) if live else None,
         "activity": _activity(live.get("activity")),
-        "actions": [a for a in (live.get("actions") or []) if isinstance(a, str)][:16],
+        "actions": [a for a in (live.get("actions") or []) if isinstance(a, str)],
     }
 
 

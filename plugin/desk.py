@@ -36,7 +36,7 @@ _ACTION = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 
 
 def _write_json(path: Path, data: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".req.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -84,7 +84,7 @@ class Desk:
             action = str(fields.get("action") or "")
             if not _ACTION.match(action):
                 raise ValueError("unknown action")
-            args = fields.get("args") or {}
+            args = fields.get("args", {})
             if not isinstance(args, dict) or len(json.dumps(args)) > 2000:
                 raise ValueError("action arguments must be a small object")
             req.update(action=action, args=args)
@@ -94,7 +94,8 @@ class Desk:
             else:  # checked here, so a bad language is refused where it was typed
                 session = interpret.start(fields.get("a"), fields.get("b"))
                 req.update(a=session.a, b=session.b)
-        self.inbox.mkdir(parents=True, exist_ok=True)
+        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.inbox.mkdir(mode=0o700, parents=True, exist_ok=True)
         if len(list(self.inbox.glob("*.json"))) >= MAX_PENDING:
             raise ValueError("too many requests are waiting; is the gateway running?")
         req_id = uuid.uuid4().hex

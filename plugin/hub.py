@@ -21,7 +21,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
-from . import audio, opus, protocol, timing, long_voice
+from . import audio, long_voice, opus, protocol, storage, timing
 from .face import ColourFace, ProfileFace
 from .store import DeviceStore
 
@@ -401,7 +401,12 @@ class DeviceSession:
         self.actions: list[dict] = [
             a for a in (hello.get("actions") or [])
             if isinstance(a, dict) and isinstance(a.get("name"), str) and a["name"]
+            and not a["name"].startswith("storage.")
         ]
+        self.storage = storage.negotiate(self.caps.get("storage")) if getattr(hub, "storage_jobs", None) else None
+        self.storage_stream = 0
+        if self.storage:
+            self.actions.extend(storage.ACTIONS[n] for n in self.caps["storage"]["actions"])
         sensors = hello.get("sensors")
         self.sensors: dict = dict(sensors) if isinstance(sensors, dict) else {}
         self.sensors_at: float = time.time() if self.sensors else 0.0
@@ -686,6 +691,8 @@ class DeviceSession:
         is sent too; a bare ``unpaired`` clears the one the device shows."""
         if paired == self.paired and reason == self.unpaired_reason:
             return
+        if not paired and self.storage:
+            self.hub.storage_jobs.disconnect(self, revoked=True)
         self.paired, self.unpaired_reason = paired, reason
         if paired:
             self.hub.store.confirm(self.device_id)
@@ -1065,10 +1072,15 @@ class DeviceSession:
             self.playback.end(outcome)
             self.playback = None
 
-    async def invoke_action(self, name: str, args: dict | None = None, timeout: float = 10.0) -> dict:
+    async def invoke_action(self, name: str, args: dict | None = None, timeout: float = 10.0,
+                            *, storage_id: str | None = None) -> dict:
         if name not in self.action_names():
             raise ActionError(f"{self.name} has no action {name!r}; available: {', '.join(self.action_names()) or 'none'}")
-        action_id = uuid.uuid4().hex[:12]
+        if name.startswith("storage."):
+            if not self.storage or not self.paired or not self.current() or not self.welcomed:
+                raise ActionError("disabled")
+            storage.validate(name, args)
+        action_id = storage_id or uuid.uuid4().hex[:12]
         fut = asyncio.get_running_loop().create_future()
         self._pending[action_id] = fut
         try:
@@ -1175,6 +1187,8 @@ class DeviceSession:
             "speaker": self.has_speaker,
             "microphone": isinstance(self.caps.get("mic"), dict),
             "inputs": self.caps.get("inputs") or [],
+            **({"storage": {**self.storage, **{d: self.caps["storage"].get(d, False)
+                                                for d in storage.DIRECTIONS}}} if self.storage else {}),
             "actions": [
                 {"name": a["name"], "description": a.get("description", ""), "params": a.get("params") or {}}
                 for a in self.actions
@@ -1218,6 +1232,7 @@ class DeviceHub:
         mic_opus: bool = True,
     ):
         self.store = store
+        self.storage_jobs: storage.Jobs | None = None
         self.delegate = delegate
         self.host, self.port, self.path = host, port, "/" + path.strip("/")
         self.access_token = access_token or None
@@ -1382,6 +1397,8 @@ class DeviceHub:
                 # A newer connection from the same device means the old one is gone (it rebooted, or
                 # moved networks). Its close handshake waits on a peer that may never answer, until
                 # TCP gives up or the close times out; the welcome mustn't wait for that.
+                if self.storage_jobs:
+                    self.storage_jobs.disconnect(previous)
                 previous.spawn(previous.close("replaced by a newer connection"))
             session.paired = bool(await self.delegate.is_paired(session))
             if session.paired:
@@ -1406,6 +1423,8 @@ class DeviceHub:
             welcome = dict(session=session.session_id, paired=session.paired, heartbeat_s=self.heartbeat_s,
                            server="hermes", proto=protocol.VERSION)
             welcome.update(self.negotiate_outbox(session, hello))
+            if session.storage:
+                welcome["storage"] = session.storage
             language = self.delegate.language(session)
             if language:
                 welcome["language"] = language
@@ -1432,6 +1451,8 @@ class DeviceHub:
             session.update_thumbs()
             log.info("device %s (%s) online, paired=%s", session.device_id, session.name, session.paired)
             await self.delegate.on_ready(session)
+            if self.storage_jobs and session.current():
+                self.storage_jobs.ready(session)
             if not session.display_sleeping:
                 session.spawn(session.screen_woke())  # lit again after a reconnect
             heartbeat = asyncio.create_task(self._heartbeat(session))
@@ -1451,6 +1472,8 @@ class DeviceHub:
             if heartbeat:
                 heartbeat.cancel()
             if session is not None:
+                if self.storage_jobs and session.current():
+                    self.storage_jobs.disconnect(session)
                 session._shutdown()
                 if session._face_task:
                     await asyncio.gather(session._face_task, return_exceptions=True)
@@ -1483,6 +1506,9 @@ class DeviceHub:
             log.debug("[%s] malformed frame", session.device_id)
             return
         if not isinstance(msg, dict):
+            return
+        if self.storage_jobs and msg.get("type") in ("storage.ack", "storage.ready", "storage.done"):
+            self.storage_jobs.receive(session, msg)
             return
         handler = self._routes.get(str(msg.get("type")))
         if handler is None:
@@ -1624,6 +1650,10 @@ class DeviceHub:
 
     def _on_binary(self, session: DeviceSession, data: bytes) -> None:
         frame = protocol.parse_binary(data)
+        if frame and frame.channel == protocol.CHANNEL_STORAGE:
+            if self.storage_jobs:
+                self.storage_jobs.receive(session, frame)
+            return
         up = session._upload
         if frame is None or frame.channel != protocol.CHANNEL_AUDIO or up is None or frame.stream != up.stream:
             return

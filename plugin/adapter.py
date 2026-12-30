@@ -67,7 +67,7 @@ from gateway.platforms.base import (
 )
 from gateway.platforms.event import MessageEvent, MessageType
 
-from . import receipts
+from . import receipts, storage
 from . import audio as gaudio
 try:  # Optional local transcription extension, not a dependency of the public SDK.
     from . import live_stt as outbox_stt
@@ -294,6 +294,7 @@ class GadgetAdapter(BasePlatformAdapter, HubDelegate):
         self._outbox_active = {}
         gdiag.keep_host_log()  # the hub's side of a diagnostics report (desk "diag" requests)
         extra = config.extra or {}
+        self._storage_limit = extra.get("storage_max_bytes", storage.DEFAULT_LIMIT)
         self._host = str(extra.get("host") or "0.0.0.0")
         port = extra.get("port")
         self._port = 8765 if port in (None, "") else int(port)  # 0 = any free port
@@ -581,6 +582,9 @@ class GadgetAdapter(BasePlatformAdapter, HubDelegate):
             access_token=self._access_token, heartbeat_s=self._heartbeat_s, ssl_context=ssl_ctx,
             max_utterance_s=self._max_utterance_s, opus_bitrate=self._opus_bitrate,
             mic_opus=self._mic_opus)
+        self._hub.storage_jobs = storage.Jobs(
+            self._store.path.parent, lambda session, actor: storage.authorize(self, session, actor),
+            self._storage_limit)
         try:
             await self._hub.start()
         except OSError as exc:
@@ -1111,10 +1115,14 @@ class GadgetAdapter(BasePlatformAdapter, HubDelegate):
             await asyncio.sleep(PAIRING_POLL_S)
             if not self._hub:
                 continue
+            if self._hub.storage_jobs:
+                self._hub.storage_jobs.expire()
             served = None
             for session in list(self._hub.sessions.values()):
                 try:  # one device's closed socket must never stop the watcher for the others
                     served = await self._sync_pairing(session, served)
+                    if session.welcomed and session.current() and self._hub.storage_jobs:
+                        self._hub.storage_jobs.recheck(session)
                 except Exception as exc:
                     logger.debug("[%s] pairing sync failed for %s: %s", self.name, session.device_id, exc)
             await self._push_rosters()
@@ -1338,7 +1346,7 @@ class GadgetAdapter(BasePlatformAdapter, HubDelegate):
                 "online": True,
                 "name": session.name,
                 "activity": activity,
-                "actions": [a["name"] for a in session.actions][:16],
+                "actions": [a["name"] for a in session.actions],
                 "paired": session.paired,
                 "profile": session.profile,
                 "connected_at": session.connected_at,
@@ -1437,6 +1445,13 @@ class GadgetAdapter(BasePlatformAdapter, HubDelegate):
                 text = textfmt.for_device(str(req.get("text") or ""), session.charset)
                 shown = await session.show_card(title, text, int(req.get("seconds") or 0))
                 return {"ok": True, "held": shown is False}
+            if req["action"].startswith("storage."):
+                args = req.get("args", {})
+                if not isinstance(args, dict) or len(json.dumps(args)) > 2000:
+                    return {"ok": False, "error": "invalid_args"}
+                actor = {"desk": True, "profile": getattr(self, "_owner_profile", None) or "default"}
+                result = await self._hub.storage_jobs.action(session, actor, req["action"], args)
+                return {"ok": True, "result": result}
             names = {a["name"] for a in session.actions}
             if req["action"] not in names:
                 return {"ok": False, "error": f"{session.name} has no action called {req['action']}."}
