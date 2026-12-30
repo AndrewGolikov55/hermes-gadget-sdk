@@ -24,6 +24,12 @@
 #else
 #define HG_CARD_OUTBOX 0
 #endif
+#if (!defined(ESP_PLATFORM) && !defined(_WIN32)) || defined(CONFIG_HG_FILES)
+#define HG_FILES 1
+#include "hg/files.hpp"
+#else
+#define HG_FILES 0
+#endif
 #include "hg/crypto.hpp"
 #include "hg/frame_stats.hpp"
 #include "hg/hal.hpp"
@@ -461,6 +467,9 @@ class App {
   Screen screen() const { return model_.screen; }
   const UiModel& model() const { return model_; }
   const std::string& device_id() const { return device_id_; }
+#if HG_FILES
+  bool cancel_file(bool editing);
+#endif
   bool paired() const { return paired_; }
   bool online() const { return phase_ == Phase::Online; }
   // The resting clock is on (`set clock` above 0). The port runs network time
@@ -717,6 +726,32 @@ class App {
   bool alarm_flash() const;
   void beep_pattern();
 
+#if HG_FILES
+  struct FileSession {
+    enum Stage { Idle, Short, Long, Open, Write, Read, Finish, Cleanup, Discard } stage = Idle;
+    FileMode mode = FileMode::Disabled;
+    bool negotiated = false, refresh = false, paused = false, upload = false;
+    unsigned block = 4096;
+    uint8_t stream = 0;
+    uint16_t seq = 0;
+    uint64_t offset = 0, size = 0;
+    json::Value id, offer;
+    std::string job, cleanup, cancelled, interrupted;
+    uint32_t display_at = 0;
+  };
+  std::unique_ptr<FileSession> files_;
+  void init_files();
+  void file_caps(json::Value&);
+  void file_welcome(const json::Value&);
+  void file_drop();
+  void file_tick();
+  void file_control(const json::Value&);
+  void file_binary(uint8_t, uint16_t, const uint8_t*, size_t);
+  void file_done(std::string, const json::Value& = {});
+  void file_cancel();
+  void next_file_mode();
+  std::string file_caption() const;
+#endif
   Hal& hal_;
   DeviceProfile profile_;
   std::unique_ptr<Ui> ui_;
@@ -787,6 +822,9 @@ class App {
                               WakeTalk, Animation, FaceStyle, SdLog,
 #if HG_CARD_OUTBOX
                               OutboxMode, OutboxRetry, OutboxDelete,
+#endif
+#if HG_FILES
+                              FileAccess,
 #endif
                               Back };
   enum class HardwareCheck : uint8_t { None, Microphone, Speaker, Display, Inputs };

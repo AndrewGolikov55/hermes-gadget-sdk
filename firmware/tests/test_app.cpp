@@ -14362,3 +14362,90 @@ TEST("led.set: steady on means the scaled payload is nonzero") {
   CHECK_EQ(answer(r)["result"]["on"].as_bool(), r.port.colors.back() != 0);
   CHECK_EQ(r.port.lit, r.port.colors.back() != 0);
 }
+
+#if HG_FILES
+#include "hg/files.hpp"
+namespace {
+struct FileRig : Rig, hg::FileWorker {
+  bool pending = false, paused = false, stopped = false;
+  hg::FileRequest req;
+  hg::FileReply reply;
+  explicit FileRig(const char* mode = "3", bool negotiate = true) {
+    hal.files = this;
+    if (mode) fake.kv["file_mode"] = mode;
+    bring_online_with(true, negotiate ? R"(,"storage":{"v":1,"block":4096})" : "");
+  }
+  bool submit(hg::FileRequest&& next) override {
+    if (pending) return false;
+    pending = true;
+    req = std::move(next);
+    return true;
+  }
+  bool poll(hg::FileReply& result) override {
+    if (!pending || paused) return false;
+    result = std::move(reply);
+    reply = {};
+    pending = false;
+    return true;
+  }
+  void pause(bool value) override { paused = value; }
+  void cancel() override { stopped = true; }
+  Value caps() { return (*fake.last("hello"))["caps"]["storage"]; }
+  void offer() {
+    server(R"({"type":"storage.open","job":"0123456789abcdef0123456789abcdef","direction":"upload","path":"/a","size":"1","stream":1,"offset":"0","overwrite":false,"card":"","sha256":"ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb","prefix":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"})");
+    reply.result.set("size","1").set("offset","0").set("card","abc");
+    advance(20);
+  }
+};
+}
+
+TEST("storage: opt in at both ends, reject stale and read-only calls") {
+  FileRig off(nullptr), invalid("9"), legacy("3", false), ro("2"), full;
+  CHECK(off.caps().is_null());
+  CHECK(invalid.caps().is_null());
+  CHECK_EQ(full.caps()["actions"].size(), 12u);
+  CHECK(!ro.caps()["upload"].as_bool());
+  for (auto* r : {&legacy, &ro, &off}) {
+    request(*r, "storage.write", R"({"path":"/a","text":"x"})");
+    CHECK(!answer(*r)["ok"].as_bool());
+    CHECK(r->req.name != "storage.write");
+  }
+  request(full,"storage.status");
+  CHECK_EQ(replies(full),0u);
+  full.advance(20);
+  CHECK(answer(full)["ok"].as_bool());
+  CHECK_EQ(replies(full),1u);
+  CHECK_EQ(full.req.name,"storage.status");
+}
+
+TEST("storage: accepted job is not replied to twice or delivered into a new session") {
+  FileRig r;
+  request(r,"storage.checksum",R"({"path":"/name"})");
+  CHECK(answer(r)["result"]["accepted"].as_bool());
+  r.app.on_transport_closed("lost");
+  r.advance(20);
+  CHECK(r.stopped);
+  CHECK_EQ(replies(r),1u);
+  CHECK(!r.fake.last("storage.done"));
+}
+
+TEST("storage: binary belongs to one stream, fsync before acknowledgement and local cancel") {
+  FileRig r;
+  r.offer();
+  CHECK(r.fake.last("storage.ready"));
+  uint8_t block[] = {5, 2, 0, 0, 'a'};
+  r.app.on_transport_binary(block, sizeof(block));
+  CHECK_EQ(r.req.name,"@open");
+  block[1]=1;
+  r.app.on_transport_binary(block, sizeof(block));
+  CHECK_EQ(r.req.name,"@write");
+  CHECK(!r.fake.last("storage.ack"));
+  r.reply.result.set("offset","1");
+  r.advance(20);
+  CHECK(r.fake.last("storage.ack"));
+  CHECK(!r.app.cancel_file(true));
+  CHECK(r.app.cancel_file(false));
+  r.advance(20);
+  CHECK(r.fake.last("storage.done"));
+}
+#endif

@@ -4,6 +4,9 @@
 #include "port_cardputer.hpp"
 #include "port_sdlog.hpp"
 #if CONFIG_HG_BOARD_CARDPUTER_V11
+#if CONFIG_HG_FILES
+#include "port_files.hpp"
+#endif
 #include "port_outbox.hpp"
 #include "port_peripherals.hpp"
 #endif
@@ -705,6 +708,9 @@ extern "C" void app_main(void) {
 #endif
   hal.storage = &g_storage;
 #if CONFIG_HG_BOARD_CARDPUTER_V11
+#if CONFIG_HG_FILES
+  hal.files = hgp::card_files();
+#endif
   hal.outbox = hgp::cardputer_outbox();
 #endif
 #if !CONFIG_HG_BOARD_ESP32_CYD

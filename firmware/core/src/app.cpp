@@ -328,6 +328,9 @@ void App::begin(bool entropy_ready) {
   if (hal_.storage && !WifiNetworks::recover(*hal_.storage))
     log(LogLevel::Warn, "Wi-Fi settings recovery pending; keeping the previous configuration");
   load_settings();
+#if HG_FILES
+  if (hal_.files) init_files();
+#endif
   // Restore the destination before opening the offline queue.
   agent_profile_ = setting("profile", "default");
 #if HG_CARD_OUTBOX
@@ -583,6 +586,9 @@ void App::drop_session(std::string_view reason) {
     reset_delivery();
   }
 #endif
+#if HG_FILES
+  file_drop();
+#endif
   last_close_ = std::string(reason);
   // Every end of a session, whoever noticed it: the transport, a timeout or the network.
   ++closes_total_;
@@ -762,9 +768,15 @@ void App::send_hello() {
     caps.set("ota", ota);
   }
 
+#if HG_FILES
+  file_caps(caps);
+#endif
   json::Value acts = json::Value::array();
   for (const auto& a : actions_) {
     json::Value o = json::Value::object();
+#if HG_FILES
+    if (a.name.compare(0, 8, "storage.") == 0) continue;
+#endif
     o.set("name", a.name).set("description", a.description).set("params", a.params);
     acts.push(o);
   }
@@ -808,6 +820,9 @@ void App::on_transport_text(std::string_view text) {
   }
   const std::string& type = msg["type"].as_string();
   if (type != "ping") traffic_at_ = now();
+#if HG_FILES
+  if (type.compare(0, 8, "storage.") == 0) { file_control(msg); return; }
+#endif
   for (const auto& r : kRoutes) {
     if (type == r.type) {
       (this->*r.handler)(msg);
@@ -844,6 +859,9 @@ void App::h_welcome(const json::Value& m) {
   online_since_ = now();
   attempts_ = 0;
   paired_ = m["paired"].as_bool();
+#if HG_FILES
+  file_welcome(m["storage"]);
+#endif
   mic_encode_ok_ = hal_.mic_encoder && !hal_.transport->relayed() &&
                    m["mic"]["format"].as_string() == hal_.mic_encoder->format();
   unpaired_reason_.clear();  // the server says it again on this connection if it still holds
@@ -1272,6 +1290,9 @@ void App::profile_move(int dir) {
 }
 
 void App::h_pairing(const json::Value& m) {
+#if HG_FILES
+  file_drop();
+#endif
   paired_ = false;
   pairing_code_ = m["code"].as_string();
   pairing_command_ = m["command"].as_string();
@@ -1279,6 +1300,9 @@ void App::h_pairing(const json::Value& m) {
 }
 
 void App::h_paired(const json::Value& m) {
+#if HG_FILES
+  if (files_ && files_->mode != FileMode::Disabled) files_->refresh = true;
+#endif
   paired_ = true;
   set_agent_name(m);
   pairing_code_.clear();
@@ -1288,6 +1312,10 @@ void App::h_paired(const json::Value& m) {
 }
 
 void App::h_unpaired(const json::Value& m) {
+#if HG_FILES
+  if (files_ && files_->stream) file_cancel();
+  file_drop();
+#endif
 #if HG_PERIPHERALS
   stop_peripheral("interrupted");
   if (peripheral_) peripheral_->darken();
@@ -1539,6 +1567,12 @@ void App::on_transport_binary(const uint8_t* data, size_t len) {
   last_rx_ = now();
   traffic_at_ = now();
   proto::BinaryFrame f;
+#if HG_FILES
+  if (len >= 4 && data[0] == 5) {
+    file_binary(data[1], data[2] | (data[3] << 8), data + 4, len - 4);
+    return;
+  }
+#endif
   if (!proto::parse_binary(data, len, f)) return;
   if (f.channel == proto::Channel::Face) {
     face_chunk(f.stream, f.seq, f.payload, f.payload_len);
@@ -1960,12 +1994,19 @@ void App::h_action(const json::Value& m) {
 #if HG_PERIPHERALS
     const bool idle = !job_;
 #endif
+#if HG_FILES
+    const bool file = files_ && name.compare(0, 8, "storage.") == 0;
+    if (file && files_->stage == FileSession::Idle && files_->job.empty()) files_->id = m["id"];
+#endif
     bool ok = found->handler(m["args"], result, error);
 #if HG_PERIPHERALS
     if (idle && job_) {
       job_id_ = m["id"];
       return;
     }
+#endif
+#if HG_FILES
+    if (file && ok && files_->stage == FileSession::Short) return;
 #endif
     res.set("ok", ok);
     if (ok) res.set("result", result);
@@ -3076,6 +3117,9 @@ void App::h_ota_abort(const json::Value&) {
 // Main loop
 
 void App::tick() {
+#if HG_FILES
+  if (files_) file_tick();
+#endif
 #if HG_PERIPHERALS
   peripheral_tick();
 #endif
@@ -3688,6 +3732,12 @@ void App::update_model() {
                    ((sessions || timing) ? "\n" + m.detail : "");
         m.caption_lines = 2;
       }
+#if HG_FILES
+      if (files_ && files_->stream) {
+        m.detail = file_caption();
+        m.caption_lines = 1;
+      }
+#endif
       if (interpret_) {  // who speaks next and into what, in place of the greeting
         m.headline = interpret_label_;
         m.detail = tr(Msg::Interpreter);

@@ -20,6 +20,9 @@ bool App::settings_title_hit(int x, int y) const {
 // Steps over the items this board can't offer.
 bool App::menu_offered(Menu item) const {
   switch (item) {
+#if HG_FILES
+    case Menu::FileAccess: return files_ != nullptr;
+#endif
     case Menu::Keyboard: return hal_.display && hal_.display->extra_layout();
     case Menu::Profile: return agent_profiles_.size() > 1;
     case Menu::ProfileGrid: return has_profile_grid() && agent_profiles_.size() > 1 && hal_.display != nullptr;
@@ -286,6 +289,9 @@ void App::settings_input(Button button, bool pressed) {
         check_result_ = tr(hal_.power->power_off() ? i18n::Msg::PowerOffRequested : i18n::Msg::PowerOffFailed);
       }
       break;
+#if HG_FILES
+    case Menu::FileAccess: next_file_mode(); break;
+#endif
     case Menu::Keyboard:
       hal_.display->next_layout();
       break;
@@ -426,6 +432,9 @@ SettingRow App::settings_row(Menu item, const std::string& label, const std::str
     case Menu::PowerOff: row.icon = Icon::Power; row.kind = Kind::Action; break;
     case Menu::WifiSetup: row.icon = Icon::Wifi; row.kind = Kind::Action; break;
     case Menu::Phone: row.icon = Icon::Phone; row.kind = Kind::Action; break;
+#if HG_FILES
+    case Menu::FileAccess: row.icon = Icon::Info; break;
+#endif
     case Menu::Keyboard: row.icon = Icon::Keys; break;
     case Menu::Language: row.icon = Icon::Globe; break;
     case Menu::DoubleHome: row.icon = Icon::Back; row.kind = Kind::Toggle; row.level = double_home_; break;
@@ -737,6 +746,17 @@ void App::settings_item(Menu item, UiModel& m) const {
       m.body = tr(Msg::LanguageBody, {lang_auto_ ? tr(Msg::LanguageAuto, {name}) : name});
       break;
     }
+#if HG_FILES
+    case Menu::FileAccess: {
+      static constexpr const char* labels[] = {
+        "Disabled\nNo remote file access", "Sandbox\nOnly /Hermes on card",
+        "Read Only\nRead the entire card", "Full Access\nRead, write and delete"
+      };
+      m.detail = "microSD";
+      m.body = labels[static_cast<unsigned>(files_->mode)];
+      break;
+    }
+#endif
     case Menu::Keyboard: {
       const char* name = hal_.display->extra_layout();
       m.detail = tr(Msg::Keyboard);

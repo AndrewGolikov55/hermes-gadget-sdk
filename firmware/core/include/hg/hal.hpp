@@ -14,6 +14,9 @@
 
 #include "hg/camera.hpp"
 
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"
+#endif
 namespace hg {
 
 enum class LogLevel : uint8_t { Debug, Info, Warn, Error };
@@ -232,6 +235,7 @@ class Power {
 };
 
 // Everything except `system` and `transport` may be null when the board lacks it.
+struct FileWorker;
 struct OutboxStore;
 
 struct Hal {
@@ -246,6 +250,9 @@ struct Hal {
   Updater* updater = nullptr;
   Power* power = nullptr;
   Camera* camera = nullptr;  // optional; only camera-capable boards set it
+#if !defined(ESP_PLATFORM) || defined(CONFIG_HG_FILES)
+  FileWorker* files = nullptr;
+#endif
   OutboxStore* outbox = nullptr;
 };
 

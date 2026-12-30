@@ -1,5 +1,7 @@
 # Portable device core. Builds as an ESP-IDF component or a plain CMake library.
 set(HG_CORE_SOURCES
+    src/files.cpp
+    src/app_files.cpp
     src/app.cpp
     src/outbox.cpp
     src/app_outbox.cpp

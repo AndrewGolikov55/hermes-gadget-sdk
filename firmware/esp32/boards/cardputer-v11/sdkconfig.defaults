@@ -11,3 +11,5 @@ CONFIG_HG_DEFAULT_NAME="Cardputer v1.1"
 # Keep the current UI and full certificate bundle in a 1728 KiB M5Launcher slot.
 # Keep assertions enabled but omit their source strings, as on ws-p4-touch-lcd-7b.
 CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_SILENT=y
+CONFIG_FATFS_LFN_HEAP=y
+CONFIG_FATFS_API_ENCODING_UTF_8=y

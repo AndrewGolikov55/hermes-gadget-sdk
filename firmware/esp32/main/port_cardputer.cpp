@@ -203,6 +203,9 @@ void CardputerKeyboard::poll(hg::App& app, hg::CardputerCompose& display) {
         break;
       case K::Cancel:
 #if CONFIG_HG_BOARD_CARDPUTER_V11
+#if CONFIG_HG_FILES
+        if (app.cancel_file(display.active() || display.suspended())) break;
+#endif
         if (app.screen()==hg::Screen::Listening) { pulse(hg::Button::Cancel); break; }
 #endif
         if (display.active()) {

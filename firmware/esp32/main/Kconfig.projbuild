@@ -188,6 +188,52 @@ menu "Hermes Gadget"
             bool "Custom pins (configure below)"
     endchoice
 
+    config HG_FILES
+        bool "Removable storage interface"
+        depends on HG_BOARD_CARDPUTER_V11
+        default y
+
+    config HG_FILES_FULL_DEFAULT
+        bool "Start with full remote card access when no mode has been saved"
+        depends on HG_FILES
+        default n
+
+    config HG_FILES_BROWSE
+        bool "Storage browse"
+        depends on HG_FILES
+        default y
+
+    config HG_FILES_CHANGE
+        bool "Storage change"
+        depends on HG_FILES
+        default y
+
+    config HG_FILES_COPY
+        bool "Storage copy"
+        depends on HG_FILES
+        default y
+
+    config HG_FILES_FIND
+        bool "Storage find"
+        depends on HG_FILES
+        default y
+
+    config HG_FILES_CHECKSUM
+        bool "Storage checksum"
+        depends on HG_FILES
+        default y
+
+    config HG_FILES_UPLOAD
+        bool "Storage upload"
+        depends on HG_FILES
+        default y
+
+    config HG_FILES_DOWNLOAD
+        bool "Storage download"
+        depends on HG_FILES
+        default y
+
+
     config HG_ACTION_SYSTEM_STATUS
         bool "Expose uptime and internal heap statistics (system.status)"
         depends on HG_BOARD_CARDPUTER_V11

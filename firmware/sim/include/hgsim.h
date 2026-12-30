@@ -109,6 +109,9 @@ enum { HGSIM_BUTTON_TALK = 0, HGSIM_BUTTON_CANCEL = 1, HGSIM_BUTTON_UP = 2, HGSI
 HGSIM_API int hgsim_abi_version(void);
 HGSIM_API hgsim* hgsim_create(const hgsim_config* config, const hgsim_host* host);
 HGSIM_API void hgsim_destroy(hgsim* sim);
+/* POSIX test fixture. Card 1 starts inserted. Zero removes it, other numbers
+ * select independent temporary cards. Delay and failure apply to writes. */
+HGSIM_API void hgsim_file_media(hgsim* sim, uint32_t card, unsigned delay_ms, int fail_writes);
 HGSIM_API int hgsim_add_action(hgsim* sim, const char* name, const char* description, const char* params_json,
                                hgsim_action_fn fn, void* user);
 HGSIM_API void hgsim_begin(hgsim* sim);

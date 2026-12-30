@@ -1,6 +1,7 @@
 // Simulator HAL: forwards every driver call to host callbacks.
 #include "hgsim.h"
 #include "test_outbox_store.hpp"
+#include "sim_files.hpp"
 #include <filesystem>
 
 #include <chrono>
@@ -200,6 +201,7 @@ struct hgsim {
   std::unique_ptr<SimUpdater> updater;
   SimPower power;
   hg::Hal hal;
+  std::unique_ptr<hg::SimFiles> files;
   std::unique_ptr<TestOutboxStore> test_sd;
   bool test_opt_in = false;
   std::unique_ptr<hg::App> app;
@@ -226,6 +228,10 @@ hgsim* hgsim_create(const hgsim_config* cfg, const hgsim_host* host) {
   sim->hal.system = h;
   sim->hal.transport = h;
   sim->hal.storage = h;
+#ifndef _WIN32
+  sim->files.reset(hg::sim_files());
+  sim->hal.files = sim->files.get();
+#endif
   sim->hal.display = cfg->width ? h : nullptr;
   sim->hal.mic = cfg->has_mic ? h : nullptr;
   sim->hal.speaker = cfg->has_speaker ? h : nullptr;
@@ -276,6 +282,10 @@ hgsim* hgsim_create(const hgsim_config* cfg, const hgsim_host* host) {
 }
 
 void hgsim_destroy(hgsim* sim) { delete sim; }
+
+void hgsim_file_media(hgsim* sim, uint32_t card, unsigned delay_ms, int fail_writes) {
+  if (sim && sim->files) sim->files->media(card, delay_ms, fail_writes != 0);
+}
 
 int hgsim_add_action(hgsim* sim, const char* name, const char* description, const char* params_json,
                      hgsim_action_fn fn, void* user) {
