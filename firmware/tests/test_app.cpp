@@ -13339,7 +13339,7 @@ TEST("proxy: USB only, pinned gateway, no password in status or wifi list") {
   Rig r;
   r.fake.kv = {{"wifi_ssid","phone"},{"wifi_pass","testwifi"},{"server","wss://example.org/gadget"}};
   r.app.begin();
-  const std::string cmd = R"(proxy-json {"ssid":"phone","proxy":{"type":"socks5","host":"","port":10808,"user":"test","pass":"secret-test"}})";
+  const std::string cmd = R"(proxy {"ssid":"phone","proxy":{"type":"socks5","host":"","port":10808,"user":"test","pass":"secret-test"}})";
   CHECK(r.app.console(cmd,false).find("@ok") != 0);
   CHECK(r.app.console(cmd,true).find("@ok") != 0);
   r.app.current_wifi = [] {return std::string("phone");};
@@ -13372,10 +13372,10 @@ TEST("proxy: USB updates only the profile list even with unwritable legacy mirro
   r.fake.kv = {{"wifi_ssid","phone"},{"wifi_pass","testwifi"}};
   r.app.begin();
   r.fake.fail_key = "wifi_ssid";
-  CHECK_EQ(r.app.console(R"(proxy-json {"ssid":"phone","proxy":{"type":"http","host":"test","port":8000}})",true),
+  CHECK_EQ(r.app.console(R"(proxy {"ssid":"phone","proxy":{"type":"http","host":"test","port":8000}})",true),
            std::string("@ok proxy"));
   const auto saved = r.fake.kv;
   r.fake.fail_key = "wifi_nets";
-  CHECK(r.app.console(R"(proxy-json {"ssid":"phone","proxy":{"type":"off"}})",true).find("@error") == 0);
+  CHECK(r.app.console(R"(proxy {"ssid":"phone","proxy":{"type":"off"}})",true).find("@error") == 0);
   CHECK(r.fake.kv == saved);
 }

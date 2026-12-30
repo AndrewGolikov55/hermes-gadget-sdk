@@ -3841,7 +3841,7 @@ std::string App::console(std::string_view raw, bool usb, uint32_t phone_generati
     return start_wifi_setup() ? "@ok " + wifi_setup_text_ : "@error Wi-Fi setup unavailable";
   }
 #if HG_WIFI_PROXY
-  if (cmd == "proxy-json") {
+  if (cmd == "proxy") {
     if (!usb || phone_generation || !hal_.storage || wifi_setup_open() || recording_unsent())
       return "@error proxy unavailable";
     json::Value form;

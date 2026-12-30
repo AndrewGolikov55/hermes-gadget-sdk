@@ -41,10 +41,14 @@ int run(int argc, char** argv) {
 #if CONFIG_HG_BOARD_CARDPUTER_V11
   // Read the second line outside linenoise. Only the word "proxy" is echoed
   // and added to REPL history. Always consume the complete line on overflow.
-  if (line == "proxy") {
+  if (argc && std::strcmp(argv[0], "proxy") == 0) {
+    if (argc != 1) {
+      std::printf("@error use the USB proxy tool\n");
+      return 0;
+    }
     std::printf("@proxy ready\n");
     std::fflush(stdout);
-    line = "proxy-json ";
+    line = "proxy ";
     const size_t prefix = line.size();
     int c;
     while ((c = std::getchar()) != EOF && c != '\n' && c != '\r') {
@@ -84,13 +88,10 @@ int run(int argc, char** argv) {
 void begin() {
   static const char* const kCommands[] = {"help",      "status", "diag",   "get",         "set",       "say",       "camera",
                                           "talk",      "release", "cancel", "new-session", "reconnect", "forget-key",
-                                          "factory-reset", "settings", "wifi-setup", "wifi", "phone", "perf", "log", "face", "choose"};
 #if CONFIG_HG_BOARD_CARDPUTER_V11
-  esp_console_cmd_t proxy = {};
-  proxy.command = "proxy";
-  proxy.func = &run;
-  esp_console_cmd_register(&proxy);
+                                          "proxy",
 #endif
+                                          "factory-reset", "settings", "wifi-setup", "wifi", "phone", "perf", "log", "face", "choose"};
   for (const char* name : kCommands) {
     esp_console_cmd_t cmd = {};
     cmd.command = name;
