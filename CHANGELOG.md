@@ -5,7 +5,7 @@
 - Reduce peak memory use during the WebSocket handshake by moving the
   capability and action lists into the outgoing hello message.
 
-- Cardputer v1.1 firmware `0.7.0-10` and the POSIX simulator support optional
+- Cardputer v1.1 firmware `0.7.0-11` and the POSIX simulator support optional
   removable storage actions and resumable file transfers through the paired
   Gadget plugin. Choose a mode under **microSD**. Remote access starts disabled
   in the standard configuration. Includes the v1.1 status and peripheral actions.
